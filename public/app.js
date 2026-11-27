@@ -1,0 +1,890 @@
+/* lumen — client
+ * Sync model: the server holds one authoritative state per room
+ *   { videoId, playing, pos, at }  →  position(t) = pos + (t - at) / 1000   (when playing)
+ * where `at` is in SERVER time. Each client estimates its clock offset to the server
+ * (NTP-style, min-RTT filtered), then continuously steers its own YouTube player toward
+ * the expected position: tiny drift → playback-rate nudging (if the video allows it),
+ * large drift → calibrated seek. Play/seek are scheduled a few hundred ms in the future
+ * so every client starts on the same frame.
+ */
+(() => {
+  'use strict';
+
+  const $ = (s) => document.querySelector(s);
+  const now = () => performance.timeOrigin + performance.now();
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const store = {
+    get: (k, d) => { try { const v = localStorage.getItem(k); return v == null ? d : v; } catch { return d; } },
+    set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  };
+
+  // Chromium renders SVG filters inside backdrop-filter → real liquid refraction.
+  if (navigator.userAgentData?.brands?.some((b) => /Chromium|Google Chrome|Edge/i.test(b.brand))) {
+    document.documentElement.classList.add('lg');
+  }
+
+  // Pointer-tracked specular highlight on every glass surface.
+  document.addEventListener('pointermove', (e) => {
+    const g = e.target.closest?.('.glass');
+    if (!g) return;
+    const r = g.getBoundingClientRect();
+    g.style.setProperty('--mx', ((e.clientX - r.left) / r.width) * 100 + '%');
+    g.style.setProperty('--my', ((e.clientY - r.top) / r.height) * 100 + '%');
+  }, { passive: true });
+
+  // ---------------- helpers ----------------
+  function parseVideoId(input) {
+    const s = String(input || '').trim();
+    if (/^[A-Za-z0-9_-]{11}$/.test(s)) return s;
+    try {
+      const u = new URL(/^https?:\/\//i.test(s) ? s : 'https://' + s);
+      const host = u.hostname.replace(/^www\.|^m\.|^music\./, '');
+      if (host === 'youtu.be') return valid(u.pathname.slice(1, 12));
+      if (host.endsWith('youtube.com') || host.endsWith('youtube-nocookie.com')) {
+        if (u.searchParams.get('v')) return valid(u.searchParams.get('v'));
+        const m = u.pathname.match(/^\/(?:embed|shorts|live|v)\/([A-Za-z0-9_-]{11})/);
+        if (m) return m[1];
+      }
+    } catch {}
+    return null;
+    function valid(id) { return /^[A-Za-z0-9_-]{11}$/.test(id || '') ? id : null; }
+  }
+  function parseStart(input) {
+    try {
+      const u = new URL(/^https?:\/\//i.test(input) ? input : 'https://' + input);
+      const t = u.searchParams.get('t') || u.searchParams.get('start');
+      if (!t) return 0;
+      const m = t.match(/^(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s?)?$/);
+      return m ? (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0) : 0;
+    } catch { return 0; }
+  }
+  const fmt = (s) => {
+    s = Math.max(0, Math.floor(s || 0));
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
+    return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(x).padStart(2, '0');
+  };
+  const thumb = (id, q = 'hqdefault') => `https://i.ytimg.com/vi/${id}/${q}.jpg`;
+  const initials = (n) => n.trim().split(/\s+/).map((w) => w[0]).join('').slice(0, 2).toUpperCase() || '?';
+
+  let toastTimer;
+  function toast(text) {
+    const t = $('#toast');
+    t.textContent = text;
+    t.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => t.classList.remove('show'), 2000);
+  }
+  async function copy(text, msg) {
+    try { await navigator.clipboard.writeText(text); }
+    catch {
+      const ta = Object.assign(document.createElement('textarea'), { value: text });
+      document.body.append(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    }
+    toast(msg);
+  }
+  function openSheet(el) { el.hidden = false; el.classList.remove('closing'); }
+  function closeSheet(el) {
+    if (el.hidden) return;
+    el.classList.add('closing');
+    setTimeout(() => { el.hidden = true; el.classList.remove('closing'); }, 240);
+  }
+
+  // ============================================================
+  // ROUTING / LANDING
+  // ============================================================
+  const codeFromPath = () => (location.pathname.match(/^\/r\/([A-Za-z0-9]{6})\/?$/) || [])[1]?.toUpperCase();
+
+  function showLanding() {
+    $('#landing').hidden = false;
+    $('#room').hidden = true;
+    const ni = $('#nameInput');
+    ni.value = store.get('lumen:name', '');
+    $('#createBtn').onclick = async () => {
+      const name = ni.value.trim();
+      if (!name) { ni.focus(); shake(ni); return; }
+      store.set('lumen:name', name);
+      try {
+        const r = await fetch('/api/new', { method: 'POST' });
+        const { code } = await r.json();
+        enterRoom(code, name);
+      } catch { $('#landingErr').textContent = 'Could not reach the server.'; }
+    };
+    const ci = $('#codeInput');
+    ci.addEventListener('input', () => { ci.value = ci.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); $('#landingErr').textContent = ''; });
+    $('#joinForm').onsubmit = async (e) => {
+      e.preventDefault();
+      const code = ci.value.trim().toUpperCase();
+      const name = ni.value.trim();
+      if (code.length !== 6) { shake(ci); return; }
+      if (!name) { ni.focus(); shake(ni); return; }
+      store.set('lumen:name', name);
+      try {
+        const r = await (await fetch('/api/room/' + code)).json();
+        if (!r.exists) { $('#landingErr').textContent = 'No room with that code.'; shake(ci); return; }
+        enterRoom(code, name);
+      } catch { $('#landingErr').textContent = 'Could not reach the server.'; }
+    };
+  }
+  function shake(el) {
+    el.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-8px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(0)' }], { duration: 380, easing: 'ease-out' });
+  }
+
+  function showGate(code) {
+    $('#landing').hidden = true;
+    const gate = $('#gate');
+    $('#gateCode').textContent = code;
+    const gn = $('#gateName');
+    gn.value = store.get('lumen:name', '');
+    openSheet(gate);
+    fetch('/api/room/' + code).then((r) => r.json()).then((r) => {
+      $('#gateInfo').textContent = r.members ? `${r.members} ${r.members === 1 ? 'person is' : 'people are'} watching right now.` : 'Join to watch in sync.';
+    }).catch(() => {});
+    const go = () => {
+      const name = gn.value.trim();
+      if (!name) { gn.focus(); shake(gn); return; }
+      store.set('lumen:name', name);
+      closeSheet(gate);
+      enterRoom(code, name); // click = user gesture → allows audio autoplay
+    };
+    $('#gateBtn').onclick = go;
+    gn.onkeydown = (e) => { if (e.key === 'Enter') go(); };
+    setTimeout(() => gn.focus(), 300);
+  }
+
+  // ============================================================
+  // ROOM
+  // ============================================================
+  let ws, me, code, myName;
+  let S = null; // authoritative room state (server)
+  let members = [];
+  let vidHistory = [];
+  let reconnectDelay = 500;
+
+  // ---- clock sync ----
+  let offset = 0;
+  let rtt = 0;
+  const samples = [];
+  const serverNow = () => now() + offset;
+  function onPong(m) {
+    const t = now();
+    const r = t - m.c;
+    samples.push({ r, off: m.s - (m.c + r / 2) });
+    if (samples.length > 12) samples.shift();
+    // Lowest-RTT sample has the least asymmetric-delay error.
+    const best = samples.reduce((a, b) => (b.r < a.r ? b : a));
+    offset = samples.length === 1 ? best.off : offset * 0.5 + best.off * 0.5;
+    rtt = best.r;
+  }
+  function pingBurst(n = 8) {
+    for (let i = 0; i < n; i++) setTimeout(() => send({ t: 'ping', c: now() }), i * 90);
+  }
+
+  function send(m) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
+
+  function enterRoom(c, name) {
+    code = c; myName = name;
+    if (location.pathname !== '/r/' + code) history_push('/r/' + code);
+    document.body.classList.add('room-active');
+    $('#landing').hidden = true;
+    $('#room').hidden = false;
+    $('#roomCode').textContent = code;
+    document.title = `lumen · ${code}`;
+    bindRoomUI();
+    loadYouTubeApi();
+    connect();
+  }
+  function history_push(p) { try { history.pushState(null, '', p); } catch {} }
+
+  function connect() {
+    const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+    ws = new WebSocket(`${proto}://${location.host}/ws`);
+    ws.onopen = () => {
+      reconnectDelay = 500;
+      samples.length = 0;
+      pingBurst(1);
+      send({ t: 'hello', room: code, name: myName });
+      pingBurst(8);
+    };
+    ws.onmessage = (e) => {
+      let m; try { m = JSON.parse(e.data); } catch { return; }
+      handle(m);
+    };
+    ws.onclose = () => {
+      setSync('bad', 'offline');
+      setTimeout(connect, reconnectDelay);
+      reconnectDelay = Math.min(reconnectDelay * 1.7, 6000);
+    };
+  }
+  setInterval(() => send({ t: 'ping', c: now() }), 2500);
+  // Free hosts sleep after a few idle minutes of HTTP traffic; keep the server awake while a room is open.
+  setInterval(() => { if (code) fetch('/api/health', { cache: 'no-store' }).catch(() => {}); }, 4 * 60 * 1000);
+
+  function handle(m) {
+    switch (m.t) {
+      case 'pong': onPong(m); break;
+      case 'welcome':
+        me = m.you;
+        members = m.members;
+        vidHistory = m.history || [];
+        $('#messages').innerHTML = '';
+        lastMsg = null;
+        m.messages.forEach((x) => renderMsg(x, true));
+        scrollChat(true);
+        renderMembers();
+        applyState(m.state, true);
+        break;
+      case 'state': applyState(m.state); break;
+      case 'meta':
+        if (S && S.videoId === m.videoId) { S.title = m.title; S.author = m.author; renderNowPlaying(); }
+        break;
+      case 'history': vidHistory = m.history; renderHistory(); break;
+      case 'members': members = m.members; renderMembers(); break;
+      case 'chat': renderMsg(m.msg); break;
+      case 'react': spawnReaction(m.emoji, m.uid === me?.id ? 'you' : m.name); break;
+      case 'typing': showTyping(m.name); break;
+    }
+  }
+
+  // ============================================================
+  // STATE + PLAYER
+  // ============================================================
+  const YS = { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 };
+  let player = null, playerReady = false, apiReady = false, loadedVid = null;
+  let fineRate = null; // null = unknown, true/false after probing
+  let curRate = 1;
+  let lastSeekAt = 0, seekLead = 0.12, calib = null, badCount = 0;
+  const driftWin = [];
+  let driftShown = 0;
+  let wantPlaySince = 0, autoplayBlocked = false;
+  let localAction = 0; // timestamp of our own last optimistic action
+
+  function expectedPos(st = S) {
+    if (!st) return 0;
+    if (!st.playing) return st.pos;
+    return st.pos + Math.max(0, serverNow() - st.at) / 1000;
+  }
+
+  function applyState(st, initial) {
+    if (S && st.rev < S.rev) return;
+    const prevVid = S?.videoId;
+    const prevAction = S?.rev;
+    S = { ...st };
+    if (S.videoId !== prevVid || initial) onVideoChange();
+    if (!initial && prevAction !== S.rev && S.by && S.by !== myName && S.action && S.action !== 'load') {
+      const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos) }[S.action];
+      if (label) toast(`${S.by} ${label}`);
+    }
+    driftWin.length = 0; badCount = 0;
+    scheduleStart();
+    renderNowPlaying();
+  }
+
+  // Fire the sync loop exactly when a scheduled play/seek is due, not on the next 150ms tick.
+  let startTimer;
+  function scheduleStart() {
+    clearTimeout(startTimer);
+    if (!S?.playing) return;
+    const wait = S.at - serverNow();
+    if (wait > 0) startTimer = setTimeout(syncTick, wait + 1);
+  }
+
+  function onVideoChange() {
+    const vid = S?.videoId;
+    $('#empty').hidden = !!vid;
+    $('#frame').classList.toggle('has-video', !!vid);
+    $('#controls').classList.toggle('disabled', !vid);
+    const amb = $('#ambient');
+    if (vid) {
+      const img = new Image();
+      img.onload = () => { amb.style.backgroundImage = `url(${img.src})`; amb.classList.add('on'); tintFrom(img); };
+      img.crossOrigin = 'anonymous';
+      img.src = thumb(vid, 'mqdefault');
+    } else amb.classList.remove('on');
+    fineRate = null;
+    if (!vid) return;
+    if (!player) createPlayer();
+    else if (playerReady && loadedVid !== vid) {
+      loadedVid = vid;
+      const start = expectedPos();
+      if (S.playing) player.loadVideoById({ videoId: vid, startSeconds: start });
+      else player.cueVideoById({ videoId: vid, startSeconds: start });
+    }
+  }
+
+  // Pick a glow color from the thumbnail for the frame shadow.
+  function tintFrom(img) {
+    try {
+      const c = document.createElement('canvas'); c.width = c.height = 8;
+      const x = c.getContext('2d'); x.drawImage(img, 0, 0, 8, 8);
+      const d = x.getImageData(0, 0, 8, 8).data;
+      let r = 0, g = 0, b = 0, n = 0;
+      for (let i = 0; i < d.length; i += 4) {
+        const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+        const w = 1 + sat / 20;
+        r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; n += w;
+      }
+      const boost = (v) => Math.round(clamp((v / n) * 1.35, 30, 255));
+      document.documentElement.style.setProperty('--amb-rgb', `${boost(r)}, ${boost(g)}, ${boost(b)}`);
+    } catch {}
+  }
+
+  function loadYouTubeApi() {
+    if (window.YT?.Player) { apiReady = true; return; }
+    window.onYouTubeIframeAPIReady = () => { apiReady = true; if (S?.videoId && !player) createPlayer(); };
+    const s = document.createElement('script');
+    s.src = 'https://www.youtube.com/iframe_api';
+    document.head.append(s);
+  }
+
+  function createPlayer() {
+    if (player || !apiReady || !S?.videoId) return;
+    loadedVid = S.videoId;
+    player = new YT.Player('yt', {
+      videoId: S.videoId,
+      host: 'https://www.youtube-nocookie.com',
+      playerVars: {
+        controls: 0, disablekb: 1, modestbranding: 1, rel: 0, playsinline: 1, iv_load_policy: 3, fs: 0,
+        start: Math.floor(expectedPos()), origin: location.origin, enablejsapi: 1,
+      },
+      events: {
+        onReady: () => {
+          playerReady = true;
+          const v = +store.get('lumen:vol', 100);
+          player.setVolume(v);
+          if (store.get('lumen:muted', '0') === '1') player.mute();
+          renderVolume();
+          if (loadedVid !== S.videoId) onVideoChange();
+        },
+        onStateChange: (e) => {
+          if (e.data === YS.PLAYING) {
+            if (fineRate === null) probeFineRate();
+            if (autoplayBlocked) { autoplayBlocked = false; $('#tapSync').hidden = true; }
+          }
+          renderPlayBtn();
+        },
+        onPlaybackRateChange: (e) => { curRate = e.data; },
+        onError: () => toast('This video can’t be embedded — try another'),
+      },
+    });
+  }
+
+  // Some videos accept arbitrary playback rates (smooth correction), others only 0.25 steps.
+  function probeFineRate() {
+    fineRate = false;
+    try {
+      player.setPlaybackRate(1.05);
+      setTimeout(() => {
+        try {
+          fineRate = Math.abs(player.getPlaybackRate() - 1.05) < 0.001;
+          setRate(1, true);
+        } catch {}
+      }, 250);
+    } catch {}
+  }
+  function setRate(r, force) {
+    if (!force && Math.abs(r - curRate) < 0.001) return;
+    curRate = r;
+    try { player.setPlaybackRate(r); } catch {}
+  }
+
+  // getCurrentTime() is a cached value posted from the iframe a few times per second;
+  // extrapolate it from its receive timestamp for ms-level accuracy.
+  function playerTime() {
+    const t = player.getCurrentTime() || 0;
+    const pi = player.playerInfo;
+    if (player.getPlayerState() === YS.PLAYING && pi && typeof pi.currentTimeLastUpdated_ === 'number' && typeof pi.currentTime === 'number') {
+      const age = Date.now() / 1000 - pi.currentTimeLastUpdated_;
+      if (age >= 0 && age < 1.5) return pi.currentTime + age * (player.getPlaybackRate() || 1);
+    }
+    return t;
+  }
+
+  function seekTo(t) {
+    lastSeekAt = now();
+    player.seekTo(Math.max(0, t), true);
+  }
+
+  // ---------------- the sync loop ----------------
+  function syncTick() {
+    if (!playerReady || !S?.videoId || loadedVid !== S.videoId || typeof player.getPlayerState !== 'function') return;
+    const t = now();
+    const st = player.getPlayerState();
+    const dur = player.getDuration() || 0;
+    const exp = expectedPos();
+    const ended = dur > 0 && exp >= dur - 0.25;
+    const scheduled = S.playing && serverNow() < S.at;
+    const wantPlay = S.playing && !scheduled && !ended;
+    const cur = playerTime();
+
+    if (!wantPlay) {
+      wantPlaySince = 0;
+      if (autoplayBlocked) { autoplayBlocked = false; $('#tapSync').hidden = true; }
+      if (st === YS.PLAYING || st === YS.BUFFERING) player.pauseVideo();
+      setRate(1);
+      if (!ended) {
+        const target = dur ? Math.min(exp, dur - 0.05) : exp;
+        if (Math.abs(cur - target) > 0.2 && t - lastSeekAt > 700) seekTo(target);
+      }
+      setSync(scheduled ? 'warn' : 'ok', scheduled ? 'starting…' : ended ? 'ended' : 'paused');
+      return;
+    }
+
+    if (st !== YS.PLAYING && st !== YS.BUFFERING) {
+      player.playVideo();
+      if (!wantPlaySince) wantPlaySince = t;
+      if (t - wantPlaySince > 2500 && (st === YS.UNSTARTED || st === YS.CUED || st === YS.PAUSED)) {
+        autoplayBlocked = true;
+        $('#tapSync').hidden = false;
+      }
+      setSync('warn', 'syncing…');
+      return;
+    }
+    wantPlaySince = 0;
+    if (st === YS.BUFFERING) { setSync('warn', 'buffering'); return; }
+
+    const d = cur - exp; // + ahead, - behind
+    driftWin.push(d);
+    if (driftWin.length > 5) driftWin.shift();
+    const med = [...driftWin].sort((a, b) => a - b)[driftWin.length >> 1];
+
+    // Calibrate how far ahead we must seek to land on time after buffering.
+    if (calib && t - calib.t > 1200) {
+      seekLead = clamp(seekLead - med * 0.7, 0, 2.5);
+      calib = null;
+    }
+
+    const seekThreshold = fineRate ? 0.9 : 0.28;
+    if (Math.abs(med) > seekThreshold && t - lastSeekAt > 1600) {
+      if (++badCount >= 2) {
+        badCount = 0;
+        setRate(1);
+        seekTo(exp + seekLead);
+        calib = { t: now() };
+        driftWin.length = 0;
+        setSync('warn', 'resyncing');
+        return;
+      }
+    } else badCount = 0;
+
+    if (fineRate) {
+      const a = Math.abs(med);
+      let r = 1;
+      if (a > 0.035) r = med > 0 ? (a > 0.25 ? 0.9 : 0.95) : (a > 0.25 ? 1.1 : 1.05);
+      else if (curRate !== 1 && a > 0.012) r = curRate; // hysteresis
+      setRate(r);
+    }
+
+    driftShown = driftShown * 0.7 + med * 0.3;
+    const ms = Math.round(Math.abs(driftShown) * 1000);
+    setSync(ms < 120 ? 'ok' : ms < 400 ? 'warn' : 'bad', `±${ms}ms`);
+  }
+  setInterval(syncTick, 150);
+
+  // Read-only debug hook: open the console and run __lumen() to see sync internals.
+  window.__lumen = () => ({
+    state: S, expected: expectedPos(), player: playerReady ? playerTime() : null,
+    driftMs: playerReady ? Math.round((playerTime() - expectedPos()) * 1000) : null,
+    offsetMs: +offset.toFixed(2), rttMs: +rtt.toFixed(1), fineRate, seekLead,
+  });
+
+  let lastSync = '';
+  function setSync(cls, text) {
+    const k = cls + text;
+    if (k === lastSync) return;
+    lastSync = k;
+    const chip = $('#syncChip');
+    chip.className = 'sync-chip ' + cls;
+    $('#syncText').textContent = text;
+    chip.title = `Clock offset ${offset.toFixed(1)}ms · RTT ${rtt.toFixed(0)}ms · ${fineRate ? 'smooth rate correction' : 'seek correction'}`;
+  }
+
+  // ---------------- actions (optimistic) ----------------
+  function act(type, pos) {
+    if (!S?.videoId) return;
+    const dur = playerReady ? player.getDuration() || 0 : 0;
+    if (dur) pos = clamp(pos, 0, dur - 0.1);
+    localAction = now();
+    const lead = type === 'play' ? 350 : type === 'seek' && S.playing ? 450 : 0;
+    if (type === 'play') S = { ...S, playing: true, pos, at: serverNow() + lead };
+    if (type === 'pause') S = { ...S, playing: false, pos, at: serverNow() };
+    if (type === 'seek') S = { ...S, pos, at: serverNow() + lead };
+    driftWin.length = 0;
+    send({ t: type, pos });
+    scheduleStart();
+    syncTick();
+    renderPlayBtn();
+  }
+  const currentPos = () => (playerReady && loadedVid === S?.videoId ? (S.playing ? expectedPos() : S.pos) : expectedPos());
+  function togglePlay() {
+    if (!S?.videoId) return;
+    const dur = playerReady ? player.getDuration() : 0;
+    if (S.playing) act('pause', currentPos());
+    else act('play', dur && currentPos() >= dur - 0.5 ? 0 : currentPos());
+  }
+  function nudge(sec) { if (S?.videoId) act('seek', currentPos() + sec); }
+  function loadVideo(id, start = 0) {
+    send({ t: 'load', videoId: id, start });
+  }
+
+  // ============================================================
+  // UI
+  // ============================================================
+  let bound = false;
+  function bindRoomUI() {
+    if (bound) return;
+    bound = true;
+
+    $('#codeChip').onclick = () => copy(code, 'Room code copied');
+    $('#linkBtn').onclick = () => copy(`${location.origin}/r/${code}`, 'Invite link copied');
+    $('#playBtn').onclick = togglePlay;
+    $('#shield').onclick = togglePlay;
+    $('#shield').ondblclick = toggleFs;
+    $('#backBtn').onclick = () => nudge(-10);
+    $('#fwdBtn').onclick = () => nudge(10);
+    $('#fsBtn').onclick = toggleFs;
+    $('#tapSync').onclick = () => {
+      player.playVideo();
+      setTimeout(() => {
+        if (player.getPlayerState() !== YS.PLAYING) { player.mute(); player.playVideo(); renderVolume(); toast('Started muted — tap the speaker to unmute'); }
+      }, 900);
+      $('#tapSync').hidden = true;
+      autoplayBlocked = false;
+      wantPlaySince = now();
+    };
+
+    // volume
+    $('#muteBtn').onclick = () => {
+      if (!playerReady) return;
+      if (player.isMuted() || player.getVolume() === 0) { player.unMute(); if (player.getVolume() === 0) player.setVolume(60); }
+      else player.mute();
+      setTimeout(renderVolume, 60);
+    };
+    $('#volRange').oninput = (e) => {
+      if (!playerReady) return;
+      const v = +e.target.value;
+      player.setVolume(v);
+      if (v > 0 && player.isMuted()) player.unMute();
+      store.set('lumen:vol', v);
+      renderVolume(v);
+    };
+
+    bindScrubber();
+
+    // video picker
+    $('#videoBtn').onclick = openPicker;
+    $('#pickerClose').onclick = () => closeSheet($('#picker'));
+    $('#picker').onclick = (e) => { if (e.target.id === 'picker') closeSheet($('#picker')); };
+    let previewId = null, previewStart = 0;
+    $('#pickerInput').oninput = (e) => {
+      const id = parseVideoId(e.target.value);
+      previewStart = parseStart(e.target.value);
+      $('#pickerPlay').disabled = !id;
+      if (id === previewId) return;
+      previewId = id;
+      $('#preview').hidden = !id;
+      if (!id) return;
+      $('#previewImg').src = thumb(id, 'mqdefault');
+      $('#previewTitle').textContent = 'Loading…';
+      $('#previewAuthor').textContent = '';
+      fetch('/api/meta?id=' + id).then((r) => r.json()).then((m) => {
+        if (previewId !== id) return;
+        $('#previewTitle').textContent = m.title || 'YouTube video';
+        $('#previewAuthor').textContent = m.author || id;
+      }).catch(() => {});
+    };
+    const submitPicker = () => {
+      if (!previewId) return;
+      loadVideo(previewId, previewStart);
+      closeSheet($('#picker'));
+    };
+    $('#pickerForm').onsubmit = (e) => { e.preventDefault(); submitPicker(); };
+    $('#pickerPlay').onclick = submitPicker;
+
+    $('#emptyForm').onsubmit = (e) => {
+      e.preventDefault();
+      const v = $('#emptyInput').value;
+      const id = parseVideoId(v);
+      if (!id) { shake($('#emptyForm')); toast('That doesn’t look like a YouTube link'); return; }
+      loadVideo(id, parseStart(v));
+      $('#emptyInput').value = '';
+    };
+
+    // chat
+    let lastTyping = 0;
+    $('#chatInput').oninput = () => {
+      if (now() - lastTyping > 2500) { lastTyping = now(); send({ t: 'typing' }); }
+    };
+    $('#composer').onsubmit = (e) => {
+      e.preventDefault();
+      const i = $('#chatInput');
+      const text = i.value.trim();
+      if (!text) return;
+      send({ t: 'chat', text });
+      i.value = '';
+      lastTyping = 0;
+    };
+    const rb = $('#reactBar');
+    ['🔥', '😂', '😮', '❤️', '👏', '💀'].forEach((em) => {
+      const b = document.createElement('button');
+      b.type = 'button'; b.textContent = em; b.setAttribute('aria-label', 'React ' + em);
+      b.onclick = () => send({ t: 'react', emoji: em });
+      rb.append(b);
+    });
+
+    // keyboard
+    document.addEventListener('keydown', (e) => {
+      if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (!$('#picker').hidden) { if (e.key === 'Escape') closeSheet($('#picker')); return; }
+      if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'j') nudge(e.key === 'j' ? -10 : -5);
+      else if (e.key === 'ArrowRight' || e.key === 'l') nudge(e.key === 'l' ? 10 : 5);
+      else if (e.key === 'f') toggleFs();
+      else if (e.key === 'm') $('#muteBtn').click();
+      else if (e.key === '/' || e.key === 'Enter') { e.preventDefault(); $('#chatInput').focus(); }
+    });
+
+    // fullscreen idle cursor
+    let idleT;
+    $('#stage').addEventListener('pointermove', () => {
+      $('#stage').classList.remove('idle');
+      clearTimeout(idleT);
+      idleT = setTimeout(() => $('#stage').classList.add('idle'), 2200);
+    });
+
+    window.addEventListener('popstate', () => location.reload());
+    requestAnimationFrame(frameLoop);
+  }
+
+  function toggleFs() {
+    const st = $('#stage');
+    if (document.fullscreenElement) document.exitFullscreen();
+    else st.requestFullscreen?.().catch(() => {});
+  }
+
+  function openPicker() {
+    $('#pickerInput').value = '';
+    $('#preview').hidden = true;
+    $('#pickerPlay').disabled = true;
+    renderHistory();
+    openSheet($('#picker'));
+    setTimeout(() => $('#pickerInput').focus(), 200);
+  }
+  function renderHistory() {
+    const wrap = $('#historyWrap'), list = $('#historyList');
+    wrap.hidden = !vidHistory.length;
+    list.innerHTML = '';
+    vidHistory.forEach((h) => {
+      const b = document.createElement('button');
+      b.className = 'h-item';
+      const img = document.createElement('img'); img.src = thumb(h.videoId, 'mqdefault'); img.alt = '';
+      const sp = document.createElement('span'); sp.textContent = h.title || h.videoId;
+      b.append(img, sp);
+      b.onclick = () => { loadVideo(h.videoId); closeSheet($('#picker')); };
+      list.append(b);
+    });
+  }
+
+  // ---------------- scrubber ----------------
+  let dragging = false, dragPos = 0;
+  function bindScrubber() {
+    const sc = $('#scrub');
+    const posFromEvent = (e) => {
+      const r = sc.getBoundingClientRect();
+      return clamp((e.clientX - r.left) / r.width, 0, 1);
+    };
+    sc.addEventListener('pointermove', (e) => {
+      if (!playerReady) return;
+      const p = posFromEvent(e);
+      if (dragging) dragPos = p;
+      const tip = $('#scrubTip');
+      tip.style.left = p * 100 + '%';
+      tip.textContent = fmt(p * (player.getDuration() || 0));
+    });
+    sc.addEventListener('pointerdown', (e) => {
+      if (!playerReady || !S?.videoId) return;
+      dragging = true; dragPos = posFromEvent(e);
+      sc.setPointerCapture(e.pointerId);
+      sc.classList.add('drag');
+    });
+    const end = (e) => {
+      if (!dragging) return;
+      dragging = false;
+      sc.classList.remove('drag');
+      const dur = player.getDuration() || 0;
+      if (dur) act('seek', dragPos * dur);
+    };
+    sc.addEventListener('pointerup', end);
+    sc.addEventListener('pointercancel', () => { dragging = false; sc.classList.remove('drag'); });
+    sc.addEventListener('keydown', (e) => {
+      if (e.key === 'ArrowLeft') { e.preventDefault(); e.stopPropagation(); nudge(-5); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); e.stopPropagation(); nudge(5); }
+    });
+  }
+
+  // ---------------- per-frame UI ----------------
+  function frameLoop() {
+    requestAnimationFrame(frameLoop);
+    if (!S) return;
+    const ready = playerReady && loadedVid === S.videoId && S.videoId;
+    const dur = ready ? player.getDuration() || 0 : 0;
+    let t = dragging ? dragPos * dur : S.videoId ? expectedPos() : 0;
+    if (dur) t = clamp(t, 0, dur);
+    const p = dur ? t / dur : 0;
+    $('#scrubFill').style.width = p * 100 + '%';
+    $('#scrubThumb').style.left = p * 100 + '%';
+    $('#scrubBuf').style.width = (ready ? (player.getVideoLoadedFraction?.() || 0) * 100 : 0) + '%';
+    $('#curTime').textContent = fmt(t);
+    $('#durTime').textContent = fmt(dur);
+  }
+
+  function renderPlayBtn() {
+    const on = !!S?.playing;
+    const b = $('#playBtn');
+    b.classList.toggle('playing', on);
+    b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    $('.np-eq')?.classList.toggle('on', on);
+  }
+  function renderVolume(v) {
+    if (!playerReady) return;
+    const muted = player.isMuted();
+    v = v ?? player.getVolume();
+    const range = $('#volRange');
+    range.value = muted ? 0 : v;
+    range.style.setProperty('--v', (muted ? 0 : v) + '%');
+    const btn = $('#muteBtn');
+    btn.classList.toggle('muted', muted || v === 0);
+    btn.classList.toggle('low', !muted && v > 0 && v < 50);
+    store.set('lumen:muted', muted ? '1' : '0');
+  }
+
+  function renderNowPlaying() {
+    renderPlayBtn();
+    const np = $('#nowPlaying');
+    if (!S?.videoId) { np.innerHTML = ''; return; }
+    np.innerHTML = '<div class="np-eq"><b></b><b></b><b></b></div><div class="np-text"><span class="np-title"></span><span class="np-sub"></span></div>';
+    np.querySelector('.np-title').textContent = S.title || 'Now playing';
+    np.querySelector('.np-sub').textContent = [S.author, S.picker ? `picked by ${S.picker}` : ''].filter(Boolean).join(' · ');
+    renderPlayBtn();
+  }
+
+  function renderMembers() {
+    const av = $('#avatars');
+    av.innerHTML = '';
+    const shown = members.slice(0, 4);
+    shown.forEach((m) => {
+      const d = document.createElement('span');
+      d.className = 'av';
+      d.style.background = m.color;
+      d.textContent = initials(m.name);
+      d.title = m.name + (m.id === me?.id ? ' (you)' : '');
+      av.append(d);
+    });
+    if (members.length > 4) {
+      const d = document.createElement('span');
+      d.className = 'av more';
+      d.textContent = '+' + (members.length - 4);
+      av.append(d);
+    }
+    av.title = members.map((m) => m.name).join(', ');
+    $('#onlineCount').textContent = members.length;
+  }
+
+  // ---------------- chat ----------------
+  let lastMsg = null;
+  function nearBottom() { const m = $('#messages'); return m.scrollHeight - m.scrollTop - m.clientHeight < 120; }
+  function scrollChat(force) {
+    const m = $('#messages');
+    if (force) m.scrollTop = m.scrollHeight;
+    else m.scrollTo({ top: m.scrollHeight, behavior: 'smooth' });
+  }
+  function renderMsg(msg, bulk) {
+    const box = $('#messages');
+    const stick = bulk || nearBottom() || msg.uid === me?.id;
+    if (msg.sys) {
+      const d = document.createElement('div');
+      d.className = 'sysmsg';
+      d.textContent = msg.text;
+      box.append(d);
+      lastMsg = null;
+    } else {
+      const mine = msg.uid === me?.id;
+      const grouped = lastMsg && lastMsg.uid === msg.uid && msg.ts - lastMsg.ts < 120000;
+      const wrap = document.createElement('div');
+      wrap.className = 'msg' + (mine ? ' me' : '') + (grouped ? '' : ' first');
+      if (!grouped) {
+        const who = document.createElement('div');
+        who.className = 'who';
+        const n = document.createElement('span');
+        n.textContent = mine ? 'You' : msg.name;
+        n.style.color = mine ? 'var(--fg-2)' : msg.color;
+        const tm = document.createElement('time');
+        tm.textContent = new Date(msg.ts).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+        mine ? who.append(tm, n) : who.append(n, tm);
+        wrap.append(who);
+      }
+      const b = document.createElement('div');
+      b.className = 'bubble';
+      b.textContent = msg.text;
+      // Shared YouTube links become one-tap "play for everyone" cards.
+      const urlMatch = msg.text.match(/(?:https?:\/\/)?(?:www\.|m\.)?(?:youtube\.com|youtu\.be)\/\S+/i);
+      const vid = urlMatch && parseVideoId(urlMatch[0]);
+      if (vid) {
+        const card = document.createElement('button');
+        card.className = 'yt-card';
+        const img = document.createElement('img'); img.src = thumb(vid, 'mqdefault'); img.alt = '';
+        const sp = document.createElement('span'); sp.textContent = '▶ Play for everyone';
+        card.append(img, sp);
+        card.onclick = () => loadVideo(vid, parseStart(urlMatch[0]));
+        b.append(card);
+      }
+      wrap.append(b);
+      box.append(wrap);
+      lastMsg = msg;
+    }
+    while (box.children.length > 300) box.firstChild.remove();
+    if (!bulk && stick) scrollChat();
+    if (msg.uid && msg.uid !== me?.id) clearTyping(msg.name);
+  }
+
+  const typers = new Map();
+  function showTyping(name) {
+    clearTimeout(typers.get(name));
+    typers.set(name, setTimeout(() => clearTyping(name), 3500));
+    renderTyping();
+  }
+  function clearTyping(name) {
+    clearTimeout(typers.get(name));
+    typers.delete(name);
+    renderTyping();
+  }
+  function renderTyping() {
+    const el = $('#typing');
+    const names = [...typers.keys()];
+    if (!names.length) { el.innerHTML = ''; return; }
+    el.innerHTML = '<span class="dots"><i></i><i></i><i></i></span>';
+    el.append(names.length > 2 ? `${names.length} people are typing` : `${names.join(' & ')} ${names.length > 1 ? 'are' : 'is'} typing`);
+  }
+
+  // ---------------- reactions ----------------
+  function spawnReaction(emoji, name) {
+    const layer = $('#reactions');
+    const el = document.createElement('div');
+    el.className = 'float';
+    el.style.left = 8 + Math.random() * 84 + '%';
+    el.style.setProperty('--wx1', (Math.random() * 40 - 20).toFixed(0) + 'px');
+    el.style.setProperty('--wx2', (Math.random() * 120 - 60).toFixed(0) + 'px');
+    el.style.setProperty('--rot', (Math.random() * 50 - 25).toFixed(0) + 'deg');
+    el.textContent = emoji;
+    const s = document.createElement('small'); s.textContent = name;
+    el.append(s);
+    layer.append(el);
+    setTimeout(() => el.remove(), 2900);
+  }
+
+  // ============================================================
+  // BOOT
+  // ============================================================
+  const c = codeFromPath();
+  if (c) showGate(c);
+  else showLanding();
+})();
