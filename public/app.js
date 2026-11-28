@@ -672,7 +672,7 @@
     $('#codeChip').onclick = () => copy(code, 'Room code copied');
     $('#linkBtn').onclick = () => copy(`${location.origin}/r/${code}`, 'Invite link copied');
     $('#playBtn').onclick = togglePlay;
-    $('#shield').onclick = togglePlay;
+    $('#shield').onclick = onVideoTap;
     $('#shield').ondblclick = toggleFs;
     $('#backBtn').onclick = () => nudge(-10);
     $('#fwdBtn').onclick = () => nudge(10);
@@ -796,25 +796,56 @@
       else if (e.key === '/' || e.key === 'Enter') { e.preventDefault(); $('#chatInput').focus(); }
     });
 
-    // fullscreen idle cursor
-    let idleT;
-    $('#stage').addEventListener('pointermove', () => {
-      $('#stage').classList.remove('idle');
-      clearTimeout(idleT);
-      idleT = setTimeout(() => $('#stage').classList.add('idle'), 2200);
-    });
+    // fullscreen: floating controls appear on mouse movement or any touch on them
+    const stage = $('#stage');
+    stage.addEventListener('pointermove', (e) => { if (e.pointerType === 'mouse' && isFs()) showControls(); });
+    $('#controls').addEventListener('pointerdown', () => { if (isFs()) showControls(); });
+    document.addEventListener('fullscreenchange', syncFsClass);
+    document.addEventListener('webkitfullscreenchange', syncFsClass);
 
     window.addEventListener('popstate', () => location.reload());
     requestAnimationFrame(frameLoop);
+  }
+
+  // ---------------- fullscreen ----------------
+  let idleT, lastPlayingShown = null;
+  const isFs =() => $('#stage').classList.contains('fs');
+  // Show the floating controls, then fade them out after a few seconds of playback.
+  // They stay up while paused, while scrubbing, or while the mouse is over them.
+  function showControls() {
+    const st = $('#stage');
+    st.classList.remove('idle');
+    clearTimeout(idleT);
+    idleT = setTimeout(function check() {
+      if (!isFs()) return;
+      if (!S?.playing || dragging || $('#controls').matches(':hover') && !TOUCH) { idleT = setTimeout(check, 3000); return; }
+      st.classList.add('idle');
+    }, 3000);
+  }
+  function syncFsClass() {
+    const on = !!(document.fullscreenElement || document.webkitFullscreenElement) || document.body.classList.contains('pseudo-fs');
+    $('#stage').classList.toggle('fs', on);
+    if (on) showControls();
+    else { clearTimeout(idleT); $('#stage').classList.remove('idle'); }
+  }
+  // Tapping the video in fullscreen on a phone shows/hides the controls instead of
+  // pausing for everyone.
+  function onVideoTap() {
+    if (isFs() && TOUCH) {
+      if ($('#stage').classList.contains('idle')) showControls();
+      else { clearTimeout(idleT); $('#stage').classList.add('idle'); }
+      return;
+    }
+    togglePlay();
   }
 
   function toggleFs() {
     const st = $('#stage');
     const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
     if (fsEl) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
-    if (document.body.classList.contains('pseudo-fs')) { document.body.classList.remove('pseudo-fs'); return; }
+    if (document.body.classList.contains('pseudo-fs')) { document.body.classList.remove('pseudo-fs'); syncFsClass(); return; }
     const req = st.requestFullscreen || st.webkitRequestFullscreen;
-    const pseudo = () => document.body.classList.add('pseudo-fs'); // iPhone: no element fullscreen
+    const pseudo = () => { document.body.classList.add('pseudo-fs'); syncFsClass(); }; // iPhone: no element fullscreen
     if (!req) return pseudo();
     try {
       Promise.resolve(req.call(st))
@@ -1039,6 +1070,7 @@
     const b = $('#playBtn');
     b.classList.toggle('playing', on);
     b.setAttribute('aria-label', on ? 'Pause' : 'Play');
+    if (on !== lastPlayingShown) { lastPlayingShown = on; if (isFs()) showControls(); } // bar returns when someone pauses/plays
     $('.np-eq')?.classList.toggle('on', on);
   }
   function renderVolume(v) {
