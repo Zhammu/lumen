@@ -228,7 +228,8 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
    the extra strips above/below, which the frame clips away. */
 .frame #yt, .frame iframe {
   position: absolute; left: 0; width: 100%; border: 0;
-  top: -120px; height: calc(100% + 240px);
+  --crop: min(120px, 30%); /* scales with the frame so small screens get a small player */
+  top: calc(-1 * var(--crop)); height: calc(100% + 2 * var(--crop));
   pointer-events: none;
 }
 
@@ -237,9 +238,11 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
   background: radial-gradient(70% 70% at 50% 50%, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.6));
   -webkit-backdrop-filter: blur(6px) saturate(120%); backdrop-filter: blur(6px) saturate(120%);
-  opacity: 0; transition: opacity 0.35s var(--ease);
+  /* fully removed from rendering while the video plays (a hidden blur layer over
+     video still costs GPU time on phones) */
+  opacity: 0; visibility: hidden; transition: opacity 0.35s var(--ease), visibility 0s linear 0.35s;
 }
-.veil.on { opacity: 1; }
+.veil.on { opacity: 1; visibility: visible; transition: opacity 0.35s var(--ease), visibility 0s; }
 .veil-orb {
   width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center;
   background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.08) 60%);
@@ -633,6 +636,18 @@ body.pseudo-fs .nowplaying { display: none; }
   .pill { padding: 0 11px; }
   .card { padding: 20px; }
 }
+/* Phones & tablets: keep the GPU free for video. Static glow instead of animated
+   blurred blobs, no see-through blur behind chat bubbles, no film grain. */
+@media (pointer: coarse), (max-width: 900px) {
+  .ambient { animation: none; filter: blur(60px) saturate(1.4) brightness(0.42); transform: scale(1.2); }
+  .blob { animation: none; }
+  .b3 { display: none; }
+  .grain { display: none; }
+  .bubble { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255, 255, 255, 0.09); }
+  .logo-dot::after { animation: none; opacity: 0; }
+  .rise { animation-duration: 0.5s; filter: none; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

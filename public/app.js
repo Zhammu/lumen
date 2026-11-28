@@ -19,7 +19,7 @@
   };
 
   // Chromium renders SVG filters inside backdrop-filter → real liquid refraction.
-  if (navigator.userAgentData?.brands?.some((b) => /Chromium|Google Chrome|Edge/i.test(b.brand))) {
+  if (matchMedia('(pointer: fine)').matches && navigator.userAgentData?.brands?.some((b) => /Chromium|Google Chrome|Edge/i.test(b.brand))) {
     document.documentElement.classList.add('lg');
   }
 
@@ -319,6 +319,7 @@
       img.src = thumb(vid, 'mqdefault');
     } else amb.classList.remove('on');
     fineRate = null;
+    lastStartAt = now(); // the first load of a video is expected to buffer
     if (!vid) return;
     if (!player) createPlayer();
     else if (playerReady && loadedVid !== vid) {
@@ -425,11 +426,12 @@
   }
 
   // ---------------- the sync loop ----------------
-  // Corrections are chosen so they never cause new buffering:
-  //   ahead  → pause in place for exactly the lead (video is already loaded)
-  //   behind → play slightly faster until caught up
-  //   far off (> 4s behind / > 6s ahead) → seek, with growing back-off so a slow
-  //   connection can never fall into a seek → buffer → seek loop.
+  // Corrections are chosen so they never cause new buffering, and act only on a
+  // steady reading built from YouTube's real position reports:
+  //   small gap          → nudge playback speed (not while the connection struggles)
+  //   behind, downloaded → one instant jump, at most every 6 s
+  //   ahead (rare)       → hold still for the lead
+  //   far off            → seek, with growing back-off so it can never loop
   let holdUntil = 0, bufferingSince = 0, settleUntil = 0, seekBackoff = 2500;
 
   function updateVeil(show, label) {
@@ -463,6 +465,8 @@
       return;
     }
     updateVeil(false);
+    // Background tab: phones pause video there anyway; don't fight it. We resync on return.
+    if (document.hidden) { driftWin.length = 0; if (curRate !== 1) setRate(1); return; }
 
     // Holding still because we were ahead of everyone.
     if (holdUntil) {
@@ -476,6 +480,7 @@
 
     if (st !== YS.PLAYING && st !== YS.BUFFERING) {
       player.playVideo();
+      lastStartAt = t;
       if (!wantPlaySince) wantPlaySince = t;
       if (t - wantPlaySince > 2500 && (st === YS.UNSTARTED || st === YS.CUED || st === YS.PAUSED)) {
         autoplayBlocked = true;
@@ -486,7 +491,14 @@
     }
     wantPlaySince = 0;
     if (st === YS.BUFFERING) {
-      if (!bufferingSince) bufferingSince = t;
+      if (!bufferingSince) {
+        bufferingSince = t;
+        stats.buffers++;
+        // Loading right after a start, jump or new video is expected; only a stall in
+        // the middle of steady playback means the connection is struggling.
+        if (t - lastSeekAt > 5000 && t - lastStartAt > 5000) stalls.push(t);
+      }
+      if (curRate !== 1) setRate(1); // never ask a struggling connection for more data
       setSync('warn', 'buffering');
       return;
     }
@@ -494,80 +506,118 @@
       // Just recovered from buffering: give playback a moment before judging drift.
       bufferingSince = 0;
       driftWin.length = 0;
-      settleUntil = t + 900;
+      settleUntil = t + 1500;
     }
     if (t < settleUntil) return;
 
-    const d = cur - exp; // + ahead, - behind
-    driftWin.push(d);
-    if (driftWin.length > 5) driftWin.shift();
-    if (driftWin.length < 3) return;
-    const med = [...driftWin].sort((a, b) => a - b)[driftWin.length >> 1];
+    // Only real position reports from YouTube are used (no guessing in between),
+    // and only a steady reading over ~2 s triggers anything.
+    const d = driftSample();
+    if (d == null) return;
+    driftWin.push({ t, d });
+    while (driftWin.length && t - driftWin[0].t > 2500) driftWin.shift();
+    if (driftWin.length < 4) return;
+    const vals = driftWin.map((x) => x.d).sort((a, b) => a - b);
+    const med = vals[vals.length >> 1];
+    const spread = vals[vals.length - 1] - vals[0];
     const a = Math.abs(med);
+    driftShown = med;
+    setSync(a < 0.12 ? 'ok' : a < 0.4 ? 'warn' : 'bad', `±${Math.round(a * 1000)}ms`);
+    if (spread > 0.6) return; // readings disagree — wait for a clean picture
 
     // Calibrate how far ahead we must seek to land on time after loading.
-    if (calib && t - calib.t > 1500) {
-      seekLead = clamp(seekLead - med * 0.6, 0, 1.5);
+    if (calib && t - calib.t > 2500) {
+      seekLead = clamp(seekLead - med * 0.6, 0, 1.2);
       calib = null;
     }
-    if (t - lastSeekAt > 20000) seekBackoff = 2500;
+    if (t - lastSeekAt > 30000) seekBackoff = 4000;
 
-    // Behind, and the moment we need is already downloaded: a jump there is instant.
+    // A connection that buffered recently gets a gentler policy: no speed-ups,
+    // more tolerance, and seeks only into video that is already downloaded.
+    while (stalls.length && t - stalls[0] > 60000) stalls.shift();
+    const struggling = stalls.length > 0 && t - stalls[stalls.length - 1] < 30000;
     const bufEnd = dur * (player.getVideoLoadedFraction?.() || 0);
     const target = exp + seekLead;
-    if (med < -0.9 && bufEnd - target > 1.5 && t - lastSeekAt > 3000) {
-      setRate(1);
-      seekTo(target);
-      calib = { t };
-      driftWin.length = 0;
+    const cooled = t - lastFixAt > 6000;
+
+    // Behind, and the moment we need is already downloaded: one instant jump.
+    if (med < (struggling ? -0.9 : -1.2) && bufEnd - target > (struggling ? 5 : 3) && cooled) {
+      fix('seek'); setRate(1); seekTo(target); calib = { t };
       return;
     }
 
-    // Far off and not downloaded yet: seek, but back off so we can't loop.
-    if (med < -4 || med > 6) {
-      if (t - lastSeekAt > seekBackoff) {
-        setRate(1);
-        seekTo(exp + (med < 0 ? seekLead : 0));
-        calib = med < 0 ? { t } : null;
-        seekBackoff = Math.min(seekBackoff * 2, 30000);
-        driftWin.length = 0;
-        setSync('warn', 'resyncing');
-      }
+    // Far off and not downloaded yet: seek, backing off so we can never loop.
+    if ((med < (struggling ? -8 : -5) || med > 8) && t - lastSeekAt > seekBackoff) {
+      fix('seek'); setRate(1);
+      seekTo(exp + (med < 0 ? seekLead : 0));
+      calib = med < 0 ? { t } : null;
+      seekBackoff = Math.min(seekBackoff * 2, 60000);
+      setSync('warn', 'resyncing');
       return;
     }
 
-    // Ahead: pause in place for the lead — no loading involved.
-    if (med > 0.3) {
-      setRate(1);
+    // Ahead (rare: only after an overshoot): hold still for the lead.
+    if (med > 0.7 && cooled) {
+      fix('hold'); setRate(1);
       player.pauseVideo();
-      holdUntil = t + Math.max(0, med - 0.08) * 1000;
-      driftWin.length = 0;
+      holdUntil = t + (med - 0.1) * 1000;
       return;
     }
 
-    // Behind (or slightly ahead with fine rates): nudge the speed.
+    // Small differences: nudge the speed (never while the connection is struggling).
     let r = 1;
-    if (fineRate) {
-      if (med < -0.04) r = med < -0.4 ? 1.1 : 1.05;
-      else if (med > 0.04) r = 0.95;
-      else if (curRate !== 1 && a > 0.015) r = curRate; // hysteresis
-    } else if (coarseRate) {
-      if (med < -0.3) r = 1.25;
-      else if (curRate > 1 && med < -0.05) r = curRate; // keep going until close
+    if (!struggling) {
+      if (fineRate) {
+        if (med < -0.06) r = med < -0.5 ? 1.1 : 1.05;
+        else if (med > 0.06) r = 0.95;
+        else if (curRate !== 1 && a > 0.02) r = curRate; // hysteresis
+      } else if (coarseRate) {
+        if (med < -0.25) r = 1.25;
+        else if (curRate > 1 && med < -0.08) r = curRate; // keep going until close
+      }
     }
+    if (r !== curRate) stats.rateChanges++;
     setRate(r);
-
-    driftShown = driftShown * 0.7 + med * 0.3;
-    const ms = Math.round(Math.abs(driftShown) * 1000);
-    setSync(ms < 120 ? 'ok' : ms < 400 ? 'warn' : 'bad', `±${ms}ms`);
   }
   setInterval(syncTick, 150);
+
+  const stalls = [];
+  const stats = { buffers: 0, seeks: 0, holds: 0, rateChanges: 0 };
+  let lastFixAt = 0, lastSampleStamp = 0, lastStartAt = 0;
+  function fix(kind) {
+    lastFixAt = now();
+    stats[kind + 's']++;
+    driftWin.length = 0;
+  }
+
+  function expectedPosAt(serverT) {
+    if (!S.playing) return S.pos;
+    return S.pos + Math.max(0, serverT - S.at) / 1000;
+  }
+  // Drift from the latest position report YouTube posted, compared with where the
+  // room was at the moment of that report. Returns null if no new report arrived.
+  function driftSample() {
+    const pi = player.playerInfo;
+    if (pi && typeof pi.currentTime === 'number' && typeof pi.currentTimeLastUpdated_ === 'number') {
+      if (pi.currentTimeLastUpdated_ === lastSampleStamp) return null;
+      lastSampleStamp = pi.currentTimeLastUpdated_;
+      const age = Date.now() - pi.currentTimeLastUpdated_ * 1000;
+      if (age < 0 || age > 2000) return null;
+      return pi.currentTime - expectedPosAt(serverNow() - age);
+    }
+    const c = player.getCurrentTime();
+    if (c === lastSampleStamp) return null;
+    lastSampleStamp = c;
+    return c - expectedPos();
+  }
 
   // Read-only debug hook: open the console and run __lumen() to see sync internals.
   window.__lumen = () => ({
     state: S, expected: expectedPos(), player: playerReady ? playerTime() : null,
     driftMs: playerReady ? Math.round((playerTime() - expectedPos()) * 1000) : null,
     offsetMs: +offset.toFixed(2), rttMs: +rtt.toFixed(1), fineRate, seekLead, status: syncStatus, cid,
+    measuredDriftMs: Math.round(driftShown * 1000), stats: { ...stats }, rate: curRate, coarseRate,
+    struggling: stalls.length > 0 && now() - stalls[stalls.length - 1] < 30000,
   });
 
   // Sync status is kept for the __lumen() debug hook only; it is no longer shown in the UI.
@@ -944,19 +994,26 @@
   }
 
   // ---------------- per-frame UI ----------------
+  // Only touch the DOM when a value visibly changes (keeps phones' video smooth).
+  const last = {};
+  function put(key, el, prop, val) {
+    if (last[key] === val) return;
+    last[key] = val;
+    if (prop === 'text') el.textContent = val; else el.style[prop] = val;
+  }
   function frameLoop() {
     requestAnimationFrame(frameLoop);
-    if (!S) return;
+    if (!S || document.hidden) return;
     const ready = playerReady && loadedVid === S.videoId && S.videoId;
     const dur = ready ? player.getDuration() || 0 : 0;
     let t = dragging ? dragPos * dur : S.videoId ? expectedPos() : 0;
     if (dur) t = clamp(t, 0, dur);
-    const p = dur ? t / dur : 0;
-    $('#scrubFill').style.width = p * 100 + '%';
-    $('#scrubThumb').style.left = p * 100 + '%';
-    $('#scrubBuf').style.width = (ready ? (player.getVideoLoadedFraction?.() || 0) * 100 : 0) + '%';
-    $('#curTime').textContent = fmt(t);
-    $('#durTime').textContent = fmt(dur);
+    const p = (dur ? (t / dur) * 100 : 0).toFixed(2) + '%';
+    put('fill', $('#scrubFill'), 'width', p);
+    put('thumb', $('#scrubThumb'), 'left', p);
+    put('buf', $('#scrubBuf'), 'width', (ready ? (player.getVideoLoadedFraction?.() || 0) * 100 : 0).toFixed(1) + '%');
+    put('cur', $('#curTime'), 'text', fmt(t));
+    put('dur', $('#durTime'), 'text', fmt(dur));
   }
 
   function renderPlayBtn() {
