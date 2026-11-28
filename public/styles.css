@@ -644,6 +644,13 @@ body.pseudo-fs .nowplaying { display: none; }
   .b3 { display: none; }
   .grain { display: none; }
   .bubble { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(255, 255, 255, 0.09); }
+  /* Live blur behind glass panels is re-rendered whenever their contents change
+     (the clock ticks every second); on phones that steals frames from the video.
+     A slightly denser tint looks almost the same over the dark static background. */
+  .glass {
+    -webkit-backdrop-filter: none; backdrop-filter: none;
+    background-color: rgba(22, 22, 30, 0.78);
+  }
   .logo-dot::after { animation: none; opacity: 0; }
   .rise { animation-duration: 0.5s; filter: none; }
 }
