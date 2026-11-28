@@ -98,7 +98,6 @@
           <span class="veil-text" id="veilText">Paused</span>
         </div>
         <div class="shield" id="shield"></div>
-        <div class="reactions" id="reactions"></div>
 
         <div class="empty" id="empty">
           <div class="empty-orb"><svg viewBox="0 0 24 24"><path d="M9 7.5v9l7.5-4.5z" /></svg></div>
@@ -113,7 +112,7 @@
 
         <button class="tap-sync" id="tapSync" hidden>
           <span class="tap-orb"><svg viewBox="0 0 24 24"><path d="M9 7.5v9l7.5-4.5z" /></svg></span>
-          Tap to join playback
+          <span>Tap to start watching<small>your browser needs one tap before it plays</small></span>
         </button>
       </div>
 
@@ -157,6 +156,12 @@
       </div>
 
       <div class="nowplaying" id="nowPlaying"></div>
+
+      <!-- fullscreen only: reactions rise on the left, chat messages pop in on the right -->
+      <div class="fs-fx" aria-hidden="true">
+        <div class="fs-reacts" id="fsReacts"></div>
+        <div class="fs-chat" id="fsChat"></div>
+      </div>
     </section>
 
     <aside class="chat rise" style="--d:2">
@@ -165,6 +170,7 @@
         <span class="online"><i></i><b id="onlineCount">1</b> watching</span>
       </div>
       <div class="messages" id="messages"></div>
+      <div class="chat-fx" id="chatFx" aria-hidden="true"></div>
       <div class="typing" id="typing"></div>
       <div class="react-bar" id="reactBar"></div>
       <form class="composer glass" id="composer" autocomplete="off">

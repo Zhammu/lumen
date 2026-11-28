@@ -270,6 +270,7 @@
   let player = null, playerReady = false, apiReady = false, loadedVid = null;
   let fineRate = null; // null = unknown, true/false after probing
   let curRate = 1;
+  let mutedNow = false, muteCheckT;
   let lastSeekAt = 0, seekLead = 0.12, calib = null, badCount = 0;
   const driftWin = [];
   let driftShown = 0;
@@ -370,42 +371,56 @@
           playerReady = true;
           const v = +store.get('lumen:vol', 100);
           player.setVolume(v);
-          if (store.get('lumen:muted', '0') === '1') player.mute();
+          mutedNow = store.get('lumen:muted', '0') === '1';
+          if (mutedNow) player.mute();
           renderVolume();
           if (loadedVid !== S.videoId) onVideoChange();
         },
         onStateChange: (e) => {
           if (e.data === YS.PLAYING) {
-            if (fineRate === null) probeFineRate();
-            if (autoplayBlocked) { autoplayBlocked = false; $('#tapSync').hidden = true; }
+            if (autoplayBlocked) setBlocked(false);
+            // the player's own mute flag is reliable once it has been playing a moment
+            clearTimeout(muteCheckT);
+            muteCheckT = setTimeout(() => {
+              try { const m = player.isMuted(); if (m !== mutedNow) { mutedNow = m; renderVolume(); } } catch {}
+            }, 1200);
           }
           renderPlayBtn();
         },
-        onPlaybackRateChange: (e) => { curRate = e.data; },
+        onPlaybackRateChange: (e) => onRateEvent(e.data),
         onError: () => toast('This video can’t be embedded — try another'),
       },
     });
   }
 
   // Some videos accept arbitrary playback rates (smooth correction), others only 0.25 steps.
-  let coarseRate = false; // 1.25x available for catching up
-  function probeFineRate() {
-    fineRate = false;
-    try { coarseRate = (player.getAvailablePlaybackRates() || []).includes(1.25); } catch {}
-    try {
-      player.setPlaybackRate(1.05);
-      setTimeout(() => {
-        try {
-          fineRate = Math.abs(player.getPlaybackRate() - 1.05) < 0.001;
-          setRate(1, true);
-        } catch {}
-      }, 250);
-    } catch {}
-  }
+  // We don't test this up front (a test speed change is itself a hiccup): the first
+  // real nudge is the test, and if the player rounded it away we fall back to 1.25x.
+  let coarseRate = true; // 1.25x / 0.75x available for bigger corrections
+  let rateProbe = null, rateProbeT;
   function setRate(r, force) {
     if (!force && Math.abs(r - curRate) < 0.001) return;
     curRate = r;
     try { player.setPlaybackRate(r); } catch {}
+    if (fineRate === null && r !== 1 && Math.abs(r * 4 - Math.round(r * 4)) > 0.001) {
+      // The player confirms every real speed change with an event. No event (or a
+      // rounded one) means this video only takes 0.25 steps.
+      rateProbe = r;
+      clearTimeout(rateProbeT);
+      rateProbeT = setTimeout(() => {
+        if (rateProbe == null) return;
+        rateProbe = null; fineRate = false; curRate = 1;
+        try { coarseRate = (player.getAvailablePlaybackRates() || [1.25]).includes(1.25); } catch {}
+      }, 1500);
+    }
+  }
+  function onRateEvent(rate) {
+    curRate = rate;
+    if (rateProbe != null) {
+      fineRate = Math.abs(rate - rateProbe) < 0.001;
+      rateProbe = null;
+      clearTimeout(rateProbeT);
+    }
   }
 
   // getCurrentTime() is a cached value posted from the iframe a few times per second;
@@ -454,7 +469,7 @@
 
     if (!wantPlay) {
       wantPlaySince = 0; holdUntil = 0; bufferingSince = 0;
-      if (autoplayBlocked) { autoplayBlocked = false; $('#tapSync').hidden = true; }
+      if (autoplayBlocked) setBlocked(false);
       if (st === YS.PLAYING || st === YS.BUFFERING) player.pauseVideo();
       setRate(1);
       if (!ended) {
@@ -483,10 +498,7 @@
       player.playVideo();
       lastStartAt = t;
       if (!wantPlaySince) wantPlaySince = t;
-      if (t - wantPlaySince > 2500 && (st === YS.UNSTARTED || st === YS.CUED || st === YS.PAUSED)) {
-        autoplayBlocked = true;
-        $('#tapSync').hidden = false;
-      }
+      if (!autoplayBlocked && t - wantPlaySince > 2500 && (st === YS.UNSTARTED || st === YS.CUED || st === YS.PAUSED)) setBlocked(true);
       setSync('warn', 'syncing…');
       return;
     }
@@ -515,6 +527,15 @@
     // and only a steady reading over ~2 s triggers anything.
     const d = driftSample();
     if (d == null) return;
+    // A running speed correction is ended from the newest reading, not the 2.5 s
+    // median: the median lags behind and would carry us past the target.
+    if (curRate !== 1) {
+      const lead = Math.abs(curRate - 1) * 0.3; // the change takes a moment to land
+      if ((curRate > 1 && d > -lead) || (curRate < 1 && d < lead)) {
+        setRate(1); lastRateAt = t; driftWin.length = 0;
+        return;
+      }
+    }
     driftWin.push({ t, d });
     while (driftWin.length && t - driftWin[0].t > 2500) driftWin.shift();
     if (driftWin.length < 4) return;
@@ -568,18 +589,17 @@
     // Small differences: nudge the speed. Every speed change makes the player hiccup
     // for a moment (very visible on phones), so a nudge starts only on a clear gap,
     // runs in one go until we're close, and never flips straight to the other side.
+    // After a stall, speeding up is still safe if plenty is already downloaded.
+    const cushion = bufEnd - exp;
     let r = curRate;
-    if (struggling) r = 1;
+    if (struggling && cushion < 10) r = 1;
     else if (curRate === 1) {
       if (t - lastRateAt > RATE_GAP_MS) {
-        if (med < -RATE_START) r = fineRate ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
-        else if (med > RATE_START && fineRate) r = 0.95;
+        const fine = fineRate !== false; // unknown → try a fine rate; it doubles as the test
+        if (med < -RATE_START) r = fine ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
+        else if (med > RATE_START) r = fine ? 0.95 : coarseRate ? 0.75 : 1;
       }
-    } else {
-      const stop = curRate >= 1.2 ? 0.1 : 0.04; // 1.25x closes fast: stop a bit early
-      if (curRate > 1 && med > -stop) r = 1;
-      else if (curRate < 1 && med < stop) r = 1;
-    }
+    } // (a running correction is stopped above, from the newest reading)
     if (r !== curRate) { stats.rateChanges++; lastRateAt = t; }
     setRate(r);
   }
@@ -590,8 +610,8 @@
   let lastFixAt = 0, lastSampleStamp = 0, lastStartAt = 0, lastRateAt = 0;
   // Phones report positions late and unevenly, so they need a bigger gap before acting.
   const TOUCH = matchMedia('(pointer: coarse)').matches;
-  const RATE_START = TOUCH ? 0.3 : 0.12; // seconds off before a speed nudge starts
-  const RATE_GAP_MS = TOUCH ? 8000 : 3000; // rest between nudges
+  const RATE_START = TOUCH ? 0.3 : 0.15; // seconds off before a speed nudge starts
+  const RATE_GAP_MS = TOUCH ? 8000 : 6000; // rest between nudges
   function fix(kind) {
     lastFixAt = now();
     stats[kind + 's']++;
@@ -677,29 +697,31 @@
     $('#backBtn').onclick = () => nudge(-10);
     $('#fwdBtn').onclick = () => nudge(10);
     $('#fsBtn').onclick = toggleFs;
-    $('#tapSync').onclick = () => {
-      player.playVideo();
+    // When the browser blocks playback, the tap has to land inside YouTube's own player
+    // (a tap on our page can't unlock it). The overlay lets taps through to the player;
+    // the page loses focus to it at that moment, so we nudge play from here too.
+    window.addEventListener('blur', () => {
+      if (!autoplayBlocked) return;
       setTimeout(() => {
-        if (player.getPlayerState() !== YS.PLAYING) { player.mute(); player.playVideo(); renderVolume(); toast('Started muted — tap the speaker to unmute'); }
-      }, 900);
-      $('#tapSync').hidden = true;
-      autoplayBlocked = false;
-      wantPlaySince = now();
-    };
+        try { player.playVideo(); } catch {}
+        wantPlaySince = now();
+      }, 60);
+    });
 
-    // volume
+    // volume — tracked here, because the player's own mute flag lags behind
     $('#muteBtn').onclick = () => {
       if (!playerReady) return;
-      if (player.isMuted() || player.getVolume() === 0) { player.unMute(); if (player.getVolume() === 0) player.setVolume(60); }
-      else player.mute();
-      setTimeout(renderVolume, 60);
+      if (mutedNow || player.getVolume() === 0) {
+        setMuted(false);
+        if (player.getVolume() === 0) { player.setVolume(60); store.set('lumen:vol', 60); renderVolume(60); }
+      } else setMuted(true);
     };
     $('#volRange').oninput = (e) => {
       if (!playerReady) return;
       const v = +e.target.value;
       player.setVolume(v);
-      if (v > 0 && player.isMuted()) player.unMute();
       store.set('lumen:vol', v);
+      if (v > 0 && mutedNow) setMuted(false);
       renderVolume(v);
     };
 
@@ -1073,9 +1095,20 @@
     if (on !== lastPlayingShown) { lastPlayingShown = on; if (isFs()) showControls(); } // bar returns when someone pauses/plays
     $('.np-eq')?.classList.toggle('on', on);
   }
+  function setMuted(m) {
+    mutedNow = m;
+    try { m ? player.mute() : player.unMute(); } catch {}
+    clearTimeout(muteCheckT); // our choice wins over a stale reading
+    renderVolume();
+  }
+  function setBlocked(on) {
+    autoplayBlocked = on;
+    $('#tapSync').hidden = !on;
+    $('#frame').classList.toggle('blocked', on);
+  }
   function renderVolume(v) {
     if (!playerReady) return;
-    const muted = player.isMuted();
+    const muted = mutedNow;
     v = v ?? player.getVolume();
     const range = $('#volRange');
     range.value = muted ? 0 : v;
@@ -1172,7 +1205,22 @@
     }
     while (box.children.length > 300) box.firstChild.remove();
     if (!bulk && stick) scrollChat();
+    if (!bulk && !msg.sys && msg.uid !== me?.id && isFs()) showFsMsg(msg);
     if (msg.uid && msg.uid !== me?.id) clearTyping(msg.name);
+  }
+
+  // Fullscreen: others' messages slide in on the right and leave after ~3 s.
+  function showFsMsg(msg) {
+    const box = $('#fsChat');
+    const el = document.createElement('div');
+    el.className = 'fs-msg';
+    const n = document.createElement('b');
+    n.textContent = msg.name;
+    n.style.color = msg.color || 'var(--fg-2)';
+    el.append(n, document.createTextNode(msg.text.length > 160 ? msg.text.slice(0, 157) + '…' : msg.text));
+    box.append(el);
+    while (box.children.length > 4) box.firstChild.remove();
+    setTimeout(() => el.remove(), 3500);
   }
 
   const typers = new Map();
@@ -1195,11 +1243,22 @@
   }
 
   // ---------------- reactions ----------------
+  // Normally reactions rise from the reaction bar up over the chat; in fullscreen
+  // they rise up the left edge of the screen.
   function spawnReaction(emoji, name) {
-    const layer = $('#reactions');
+    const fs = isFs();
+    const layer = fs ? $('#fsReacts') : $('#chatFx');
+    if (!fs) {
+      // the chat layer ends right on top of the reaction bar
+      const chat = layer.parentElement.getBoundingClientRect();
+      const bar = $('#reactBar').getBoundingClientRect();
+      layer.style.bottom = Math.max(0, chat.bottom - bar.top) + 'px';
+    }
+    const h = layer.clientHeight || 300;
     const el = document.createElement('div');
     el.className = 'float';
-    el.style.left = 8 + Math.random() * 84 + '%';
+    el.style.setProperty('--rise', Math.round(Math.min(Math.max(h - 60, 120), 380)) + 'px');
+    el.style.left = (fs ? 6 + Math.random() * 50 : 6 + Math.random() * 78) + '%';
     el.style.setProperty('--wx1', (Math.random() * 40 - 20).toFixed(0) + 'px');
     el.style.setProperty('--wx2', (Math.random() * 120 - 60).toFixed(0) + 'px');
     el.style.setProperty('--rot', (Math.random() * 50 - 25).toFixed(0) + 'deg');

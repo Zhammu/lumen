@@ -63,6 +63,10 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 .room-active .blob { opacity: 0.22; }
+/* In a room the background holds still: a moving blurred background makes every
+   glass panel re-render each frame, which competes with the video for the GPU. */
+.room-active .blob, .room-active .ambient { animation: none; }
+.room-active .grain { display: none; }
 @keyframes float1 { to { transform: translate(18vmax, 12vmax) scale(1.15); } }
 @keyframes float2 { to { transform: translate(-14vmax, 16vmax) scale(0.9); } }
 @keyframes float3 { to { transform: translate(-20vmax, -10vmax) scale(1.2); } }
@@ -302,14 +306,20 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 
 .tap-sync {
   position: absolute; inset: 0; z-index: 4; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
-  background: rgba(0, 0, 0, 0.55); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
-  font-weight: 550; font-size: 16px;
+  background: rgba(0, 0, 0, 0.5);
+  font-weight: 550; font-size: 16px; text-align: center;
+  /* taps pass straight through to YouTube's player underneath: only a tap
+     inside the player itself lets the browser start it */
+  pointer-events: none;
 }
+.tap-sync small { display: block; font-size: 12px; font-weight: 450; color: var(--fg-2); margin-top: 4px; }
+.frame.blocked #yt, .frame.blocked iframe { pointer-events: auto; }
+.frame.blocked .shield { display: none; }
 
-/* floating reactions */
-.reactions { position: absolute; inset: 0; z-index: 3; pointer-events: none; overflow: hidden; }
+/* floating reactions: over the chat normally, up the left edge in fullscreen */
+.chat-fx { position: absolute; left: 0; right: 0; top: 0; z-index: 3; pointer-events: none; overflow: hidden; }
 .float {
-  position: absolute; bottom: -40px; font-size: 38px; line-height: 1;
+  position: absolute; bottom: -8px; font-size: 34px; line-height: 1;
   animation: floatUp 2.8s cubic-bezier(0.2, 0.7, 0.3, 1) forwards;
   filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.5));
 }
@@ -321,7 +331,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   0% { transform: translate(0, 0) scale(0.3); opacity: 0; }
   12% { transform: translate(var(--wx1), -60px) scale(1.15); opacity: 1; }
   60% { opacity: 1; }
-  100% { transform: translate(var(--wx2), -340px) scale(0.9) rotate(var(--rot)); opacity: 0; }
+  100% { transform: translate(var(--wx2), calc(-1 * var(--rise, 340px))) scale(0.9) rotate(var(--rot)); opacity: 0; }
 }
 
 /* ---------------- controls (below the frame) ---------------- */
@@ -434,9 +444,35 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .stage.fs.idle { cursor: none; }
 .stage.fs.idle::after { opacity: 0; }
 .stage.fs.idle .controls { opacity: 0; transform: translateY(16px); pointer-events: none; }
+/* no live blur over moving video: a tint is just as readable and costs nothing */
+.stage.fs .controls { -webkit-backdrop-filter: none; backdrop-filter: none; background-color: rgba(14, 14, 20, 0.7); }
+
+.fs-fx { display: none; }
+.stage.fs .fs-fx { display: block; position: absolute; inset: 0; z-index: 7; pointer-events: none; }
+.fs-reacts {
+  position: absolute; top: 0; left: max(8px, env(safe-area-inset-left)); width: min(30vw, 240px);
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 70px); overflow: hidden;
+  transition: bottom 0.45s var(--ease);
+}
+.fs-chat {
+  position: absolute; right: max(16px, env(safe-area-inset-right)); width: min(340px, 46vw);
+  bottom: calc(max(14px, env(safe-area-inset-bottom)) + 76px);
+  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
+  transition: bottom 0.45s var(--ease);
+}
+.stage.fs.idle .fs-reacts, .stage.fs.idle .fs-chat { bottom: max(18px, env(safe-area-inset-bottom)); }
+.fs-msg {
+  max-width: 100%; padding: 8px 13px 9px; border-radius: 16px 16px 6px 16px;
+  background: rgba(12, 12, 18, 0.74); color: #fff; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 10px 26px -10px rgba(0, 0, 0, 0.7);
+  animation: fsIn 0.45s var(--spring) both, fsOut 0.45s var(--ease) 3s forwards;
+}
+.fs-msg b { display: block; font-size: 11.5px; font-weight: 650; margin-bottom: 2px; }
+@keyframes fsIn { from { opacity: 0; transform: translateX(48px) scale(0.96); } }
+@keyframes fsOut { to { opacity: 0; transform: translateX(36px); } }
 
 /* ---------------- chat ---------------- */
-.chat { grid-area: chat; display: flex; flex-direction: column; min-height: 0; gap: 10px; }
+.chat { grid-area: chat; position: relative; display: flex; flex-direction: column; min-height: 0; gap: 10px; }
 .chat-head { display: flex; justify-content: space-between; align-items: center; padding: 4px 6px 0; font-weight: 550; letter-spacing: -0.02em; }
 .online { font-size: 12.5px; color: var(--fg-3); font-weight: 450; display: inline-flex; align-items: center; gap: 7px; }
 .online i { width: 6px; height: 6px; border-radius: 50%; background: var(--ok); box-shadow: 0 0 8px var(--ok); }
