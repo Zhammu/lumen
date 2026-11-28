@@ -437,7 +437,8 @@
   function updateVeil(show, label) {
     const v = $('#veil');
     v.classList.toggle('on', show);
-    if (label != null) $('#veilText').textContent = label;
+    const vt = $('#veilText');
+    if (label != null && vt.textContent !== label) vt.textContent = label;
   }
 
   function syncTick() {
@@ -564,26 +565,33 @@
       return;
     }
 
-    // Small differences: nudge the speed (never while the connection is struggling).
-    let r = 1;
-    if (!struggling) {
-      if (fineRate) {
-        if (med < -0.06) r = med < -0.5 ? 1.1 : 1.05;
-        else if (med > 0.06) r = 0.95;
-        else if (curRate !== 1 && a > 0.02) r = curRate; // hysteresis
-      } else if (coarseRate) {
-        if (med < -0.25) r = 1.25;
-        else if (curRate > 1 && med < -0.08) r = curRate; // keep going until close
+    // Small differences: nudge the speed. Every speed change makes the player hiccup
+    // for a moment (very visible on phones), so a nudge starts only on a clear gap,
+    // runs in one go until we're close, and never flips straight to the other side.
+    let r = curRate;
+    if (struggling) r = 1;
+    else if (curRate === 1) {
+      if (t - lastRateAt > RATE_GAP_MS) {
+        if (med < -RATE_START) r = fineRate ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
+        else if (med > RATE_START && fineRate) r = 0.95;
       }
+    } else {
+      const stop = curRate >= 1.2 ? 0.1 : 0.04; // 1.25x closes fast: stop a bit early
+      if (curRate > 1 && med > -stop) r = 1;
+      else if (curRate < 1 && med < stop) r = 1;
     }
-    if (r !== curRate) stats.rateChanges++;
+    if (r !== curRate) { stats.rateChanges++; lastRateAt = t; }
     setRate(r);
   }
   setInterval(syncTick, 150);
 
   const stalls = [];
   const stats = { buffers: 0, seeks: 0, holds: 0, rateChanges: 0 };
-  let lastFixAt = 0, lastSampleStamp = 0, lastStartAt = 0;
+  let lastFixAt = 0, lastSampleStamp = 0, lastStartAt = 0, lastRateAt = 0;
+  // Phones report positions late and unevenly, so they need a bigger gap before acting.
+  const TOUCH = matchMedia('(pointer: coarse)').matches;
+  const RATE_START = TOUCH ? 0.3 : 0.12; // seconds off before a speed nudge starts
+  const RATE_GAP_MS = TOUCH ? 8000 : 3000; // rest between nudges
   function fix(kind) {
     lastFixAt = now();
     stats[kind + 's']++;
@@ -996,6 +1004,7 @@
   // ---------------- per-frame UI ----------------
   // Only touch the DOM when a value visibly changes (keeps phones' video smooth).
   const last = {};
+  let scrubRO = null, scrubW = 0;
   function put(key, el, prop, val) {
     if (last[key] === val) return;
     last[key] = val;
@@ -1008,10 +1017,19 @@
     const dur = ready ? player.getDuration() || 0 : 0;
     let t = dragging ? dragPos * dur : S.videoId ? expectedPos() : 0;
     if (dur) t = clamp(t, 0, dur);
-    const p = (dur ? (t / dur) * 100 : 0).toFixed(2) + '%';
+    // Snap the bar to whole screen pixels: it only redraws when it visibly moves
+    // (every second or two on a phone), not on every frame.
+    if (!scrubRO) {
+      scrubRO = new ResizeObserver(([e]) => { scrubW = e.contentRect.width; });
+      scrubRO.observe($('#scrub'));
+      scrubW = $('#scrub').clientWidth;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    const px = (f) => Math.round(clamp(f, 0, 1) * scrubW * dpr) / dpr + 'px';
+    const p = px(dur ? t / dur : 0);
     put('fill', $('#scrubFill'), 'width', p);
     put('thumb', $('#scrubThumb'), 'left', p);
-    put('buf', $('#scrubBuf'), 'width', (ready ? (player.getVideoLoadedFraction?.() || 0) * 100 : 0).toFixed(1) + '%');
+    put('buf', $('#scrubBuf'), 'width', px(ready ? player.getVideoLoadedFraction?.() || 0 : 0));
     put('cur', $('#curTime'), 'text', fmt(t));
     put('dur', $('#durTime'), 'text', fmt(dur));
   }
