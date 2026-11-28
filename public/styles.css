@@ -63,10 +63,20 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
 }
 .room-active .blob { opacity: 0.22; }
-/* In a room the background holds still: a moving blurred background makes every
-   glass panel re-render each frame, which competes with the video for the GPU. */
-.room-active .blob, .room-active .ambient { animation: none; }
-.room-active .grain { display: none; }
+/* Inside a room nothing on the page may need redrawing while the video plays. Every
+   live blur, blend mode or endless animation is recomputed for each video frame and
+   steals GPU/CPU time from the player, which shows up as tiny freezes. So in a room
+   the background is painted once into a small canvas (see paintRoomBg), and glass
+   panels are a plain tint instead of a live blur of what's behind them. */
+.bg-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: none; }
+.room-active .bg-canvas { display: block; }
+.room-active .blob, .room-active .ambient, .room-active .grain { display: none; }
+body.room-active *:not(.veil):not(.veil-orb), body.room-active *::before, body.room-active *::after {
+  -webkit-backdrop-filter: none !important; backdrop-filter: none !important;
+}
+.room-active .glass { background-color: rgba(20, 20, 28, 0.55); }
+.room-active .scrim { background: rgba(3, 3, 6, 0.82); }
+.room-active .logo-dot::after { animation: none; opacity: 0; }
 @keyframes float1 { to { transform: translate(18vmax, 12vmax) scale(1.15); } }
 @keyframes float2 { to { transform: translate(-14vmax, 16vmax) scale(0.9); } }
 @keyframes float3 { to { transform: translate(-20vmax, -10vmax) scale(1.2); } }
@@ -149,7 +159,10 @@ input::placeholder { color: var(--fg-3); }
 input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); background: rgba(0, 0, 0, 0.38); box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.05); }
 
 /* ---------------- entrance ---------------- */
-.rise { animation: rise 0.9s var(--ease) both; animation-delay: calc(var(--d, 0) * 80ms); }
+/* "backwards", not "both": with "both" the end of the animation stuck forever and left a
+   near-zero blur filter + transform on the panels, including the one holding the video,
+   so the browser re-filtered the whole video every frame (the main cause of the freezes). */
+.rise { animation: rise 0.9s var(--ease) backwards; animation-delay: calc(var(--d, 0) * 80ms); }
 @keyframes rise { from { opacity: 0; transform: translateY(18px) scale(0.985); filter: blur(6px); } }
 
 /* ---------------- brand ---------------- */
@@ -207,7 +220,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
   font-size: 12px; font-weight: 650; color: #0a0a0c;
   border: 2px solid #15151a; margin-left: -8px;
-  animation: avIn 0.6s var(--spring) both;
+  animation: avIn 0.6s var(--spring) backwards;
 }
 .av:first-child { margin-left: 0; }
 .av.more { background: rgba(255, 255, 255, 0.14); color: var(--fg); font-size: 11px; }
@@ -406,11 +419,13 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .nowplaying { display: flex; align-items: center; gap: 12px; padding: 4px 8px; min-height: 40px; width: 100%; max-width: calc((100dvh - 200px) * 16 / 9); margin: 0 auto; }
 .nowplaying:empty { display: none; }
 .np-eq { display: flex; align-items: flex-end; gap: 2px; height: 14px; flex: none; }
-.np-eq b { width: 3px; background: #fff; border-radius: 2px; height: 30%; }
-.np-eq.on b { animation: eq 0.9s ease-in-out infinite; }
-.np-eq b:nth-child(2) { animation-delay: -0.3s !important; }
-.np-eq b:nth-child(3) { animation-delay: -0.6s !important; }
-@keyframes eq { 0%, 100% { height: 25%; } 50% { height: 100%; } }
+.np-eq b { width: 3px; background: #fff; border-radius: 2px; height: 30%; opacity: 0.5; transition: height 0.4s var(--ease), opacity 0.4s; }
+/* Static "playing" bars. They used to bounce forever, which re-laid-out the page on
+   every frame for as long as a video played: a steady source of tiny video freezes. */
+.np-eq.on b { opacity: 1; }
+.np-eq.on b:nth-child(1) { height: 55%; }
+.np-eq.on b:nth-child(2) { height: 100%; }
+.np-eq.on b:nth-child(3) { height: 75%; }
 .np-text { min-width: 0; display: flex; flex-direction: column; }
 .np-title { font-weight: 550; letter-spacing: -0.02em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-sub { font-size: 12.5px; color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -485,7 +500,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 }
 .messages::-webkit-scrollbar { width: 6px; }
 .messages::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.12); border-radius: 9px; }
-.msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 82%; animation: msgIn 0.5s var(--spring) both; transform-origin: left bottom; }
+.msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 82%; animation: msgIn 0.5s var(--spring) backwards; transform-origin: left bottom; }
 .msg.me { align-self: flex-end; align-items: flex-end; transform-origin: right bottom; }
 .msg.first { margin-top: 10px; }
 @keyframes msgIn { from { opacity: 0; transform: translateY(10px) scale(0.9); } }
@@ -509,7 +524,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .msg.me .bubble .yt-card { background: rgba(0, 0, 0, 0.07); }
 .bubble .yt-card:active { transform: scale(0.96); }
 .bubble .yt-card img { width: 64px; height: 36px; object-fit: cover; border-radius: 8px; }
-.sysmsg { align-self: center; font-size: 12px; color: var(--fg-3); padding: 6px 12px; margin: 6px 0; text-align: center; animation: msgIn 0.5s var(--ease) both; }
+.sysmsg { align-self: center; font-size: 12px; color: var(--fg-3); padding: 6px 12px; margin: 6px 0; text-align: center; animation: msgIn 0.5s var(--ease) backwards; }
 .typing { height: 16px; font-size: 12px; color: var(--fg-3); padding: 0 10px; margin-top: -6px; }
 .typing .dots { display: inline-flex; gap: 3px; margin-right: 6px; }
 .typing .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--fg-2); animation: dot 1.2s infinite; }
@@ -543,7 +558,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .scrim {
   position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 20px;
   background: rgba(3, 3, 6, 0.55); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
-  animation: fade 0.35s var(--ease) both;
+  animation: fade 0.35s var(--ease) backwards;
 }
 .scrim.closing { animation: fade 0.25s var(--ease) reverse both; }
 @keyframes fade { from { opacity: 0; } }
@@ -552,13 +567,13 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .sheet h2 { font-weight: 500; font-size: 28px; letter-spacing: -0.045em; line-height: 1.05; margin-top: -6px; }
 .sheet h2 .mono { font-size: 0.82em; letter-spacing: 0.08em; }
 .muted { color: var(--fg-2); margin-top: -6px; }
-.pop { animation: pop 0.6s var(--spring) both; }
+.pop { animation: pop 0.6s var(--spring) backwards; }
 .scrim.closing .pop { animation: pop 0.25s var(--ease) reverse both; }
 @keyframes pop { from { opacity: 0; transform: translateY(20px) scale(0.92); } }
 .close { position: absolute; top: 18px; right: 18px; width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; background: rgba(255, 255, 255, 0.07); transition: transform 0.4s var(--spring), background 0.2s; }
 .close:hover { background: rgba(255, 255, 255, 0.14); transform: rotate(90deg); }
 .close svg { width: 16px; height: 16px; }
-.preview { display: flex; gap: 14px; align-items: center; padding: 8px; border-radius: 18px; background: rgba(0, 0, 0, 0.25); animation: pop 0.5s var(--spring) both; }
+.preview { display: flex; gap: 14px; align-items: center; padding: 8px; border-radius: 18px; background: rgba(0, 0, 0, 0.25); animation: pop 0.5s var(--spring) backwards; }
 .preview img { width: 128px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 12px; flex: none; background: #111; }
 .preview-meta { display: grid; gap: 4px; min-width: 0; }
 .preview-meta b { font-weight: 550; line-height: 1.3; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -605,7 +620,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .chip.on { background: #fff; color: #08080b; }
 .br-body { flex: 1; overflow-y: auto; padding: 4px 14px 20px; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-color: rgba(255, 255, 255, 0.14) transparent; }
 .br-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 22px 16px; }
-.vcard { display: flex; flex-direction: column; gap: 10px; text-align: left; border-radius: 18px; animation: msgIn 0.5s var(--ease) both; }
+.vcard { display: flex; flex-direction: column; gap: 10px; text-align: left; border-radius: 18px; animation: msgIn 0.5s var(--ease) backwards; }
 .vthumb { position: relative; aspect-ratio: 16 / 9; border-radius: 16px; overflow: hidden; background: rgba(255, 255, 255, 0.05); transition: transform 0.45s var(--spring), box-shadow 0.3s; }
 .vthumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .vcard:hover .vthumb { transform: translateY(-3px) scale(1.015); box-shadow: 0 18px 40px -16px rgba(0, 0, 0, 0.8); }
@@ -695,7 +710,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   /* Live blur behind glass panels is re-rendered whenever their contents change
      (the clock ticks every second); on phones that steals frames from the video.
      A slightly denser tint looks almost the same over the dark static background. */
-  .glass {
+  .glass, .room-active .glass {
     -webkit-backdrop-filter: none; backdrop-filter: none;
     background-color: rgba(22, 22, 30, 0.78);
   }

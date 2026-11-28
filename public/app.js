@@ -172,7 +172,13 @@
     if (samples.length > 12) samples.shift();
     // Lowest-RTT sample has the least asymmetric-delay error.
     const best = samples.reduce((a, b) => (b.r < a.r ? b : a));
-    offset = samples.length === 1 ? best.off : offset * 0.5 + best.off * 0.5;
+    // Once settled, the clock estimate only glides (at most 3 ms per ping). A jumpy
+    // estimate on a mobile connection looked to the sync loop like the video drifting,
+    // and every "fix" for that is a speed change, which is a visible hiccup.
+    const step = best.off - offset;
+    // (the first burst after connecting settles fast)
+    if (samples.length <= 9 || Math.abs(step) > 250) offset = samples.length === 1 ? best.off : offset * 0.5 + best.off * 0.5;
+    else offset += clamp(step, -3, 3);
     rtt = best.r;
   }
   function pingBurst(n = 8) {
@@ -185,6 +191,7 @@
     code = c; myName = name;
     if (location.pathname !== '/r/' + code) history_push('/r/' + code);
     document.body.classList.add('room-active');
+    paintRoomBg();
     $('#landing').hidden = true;
     $('#room').hidden = false;
     $('#roomCode').textContent = code;
@@ -315,10 +322,10 @@
     const amb = $('#ambient');
     if (vid) {
       const img = new Image();
-      img.onload = () => { amb.style.backgroundImage = `url(${img.src})`; amb.classList.add('on'); tintFrom(img); };
+      img.onload = () => { amb.style.backgroundImage = `url(${img.src})`; amb.classList.add('on'); tintFrom(img); ambImg = img; paintRoomBg(); };
       img.crossOrigin = 'anonymous';
       img.src = thumb(vid, 'mqdefault');
-    } else amb.classList.remove('on');
+    } else { amb.classList.remove('on'); ambImg = null; paintRoomBg(); }
     fineRate = null;
     lastStartAt = now(); // the first load of a video is expected to buffer
     if (!vid) return;
@@ -330,6 +337,49 @@
       else player.cueVideoById({ videoId: vid, startSeconds: start });
     }
   }
+
+  // The room background (soft color glows + the video's thumbnail glow) is painted once
+  // into a small canvas that the browser stretches to full screen, which blurs it for
+  // free. The CSS version used live blur filters and blend modes, and those get
+  // recomputed for every video frame. Repainted only on resize and on a new video.
+  let ambImg = null, bgT;
+  function paintRoomBg() {
+    const c = $('#bgCanvas');
+    if (!c || !document.body.classList.contains('room-active')) return;
+    const W = Math.max(64, Math.round(innerWidth / 5)), H = Math.max(36, Math.round(innerHeight / 5));
+    c.width = W; c.height = H;
+    const x = c.getContext('2d');
+    if (!x) return;
+    x.fillStyle = '#060608'; x.fillRect(0, 0, W, H);
+    const vm = Math.max(W, H) / 100; // 1vmax in canvas pixels
+    if (ambImg) {
+      try {
+        const s = document.createElement('canvas'); s.width = 32; s.height = 18;
+        s.getContext('2d').drawImage(ambImg, 0, 0, 32, 18);
+        x.save();
+        if ('filter' in x) x.filter = `blur(${Math.round(vm * 4)}px) saturate(1.5)`;
+        x.globalAlpha = 0.6;
+        x.imageSmoothingEnabled = true;
+        const ow = W * 1.6, oh = H * 1.6;
+        x.drawImage(s, (W - ow) / 2, (H - oh) / 2, ow, oh);
+        x.restore();
+        x.fillStyle = 'rgba(6, 6, 8, 0.5)'; x.fillRect(0, 0, W, H); // dim like brightness(.42)
+      } catch {}
+    }
+    x.globalCompositeOperation = 'screen';
+    const glow = (cx, cy, r, rgb, a) => {
+      const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
+      g.addColorStop(0, `rgba(${rgb}, ${a})`);
+      g.addColorStop(0.45, `rgba(${rgb}, ${a * 0.55})`);
+      g.addColorStop(1, `rgba(${rgb}, 0)`);
+      x.fillStyle = g; x.fillRect(0, 0, W, H);
+    };
+    glow(12 * vm, 8 * vm, 34 * vm, '59, 42, 255', 0.24);
+    glow(W - 7 * vm, 33 * vm, 30 * vm, '255, 42, 135', 0.2);
+    if (innerWidth > 900 && !matchMedia('(pointer: coarse)').matches) glow(45 * vm, H + 2 * vm, 27 * vm, '0, 210, 255', 0.18);
+    x.globalCompositeOperation = 'source-over';
+  }
+  addEventListener('resize', () => { clearTimeout(bgT); bgT = setTimeout(paintRoomBg, 250); });
 
   // Pick a glow color from the thumbnail for the frame shadow.
   function tintFrom(img) {
@@ -562,8 +612,10 @@
     const target = exp + seekLead;
     const cooled = t - lastFixAt > 6000;
 
+    const solo = members.length < 2; // alone: only big gaps (e.g. after a long stall) are fixed
+
     // Behind, and the moment we need is already downloaded: one instant jump.
-    if (med < (struggling ? -0.9 : -1.2) && bufEnd - target > (struggling ? 5 : 3) && cooled) {
+    if (!solo && med < (struggling ? -0.9 : -1.2) && bufEnd - target > (struggling ? 5 : 3) && cooled) {
       fix('seek'); setRate(1); seekTo(target); calib = { t };
       return;
     }
@@ -579,7 +631,7 @@
     }
 
     // Ahead (rare: only after an overshoot): hold still for the lead.
-    if (med > 0.7 && cooled) {
+    if (!solo && med > 0.7 && cooled) {
       fix('hold'); setRate(1);
       player.pauseVideo();
       holdUntil = t + (med - 0.1) * 1000;
@@ -592,7 +644,9 @@
     // After a stall, speeding up is still safe if plenty is already downloaded.
     const cushion = bufEnd - exp;
     let r = curRate;
-    if (struggling && cushion < 10) r = 1;
+    // Watching alone there's nobody to be in sync with: never touch the speed.
+    if (solo) r = 1;
+    else if (struggling && cushion < 10) r = 1;
     else if (curRate === 1) {
       if (t - lastRateAt > RATE_GAP_MS) {
         const fine = fineRate !== false; // unknown → try a fine rate; it doubles as the test
@@ -610,8 +664,10 @@
   let lastFixAt = 0, lastSampleStamp = 0, lastStartAt = 0, lastRateAt = 0;
   // Phones report positions late and unevenly, so they need a bigger gap before acting.
   const TOUCH = matchMedia('(pointer: coarse)').matches;
-  const RATE_START = TOUCH ? 0.3 : 0.15; // seconds off before a speed nudge starts
-  const RATE_GAP_MS = TOUCH ? 8000 : 6000; // rest between nudges
+  // A gap this small is invisible between two screens in different places, while the
+  // speed change that would close it is a visible hiccup: only act on clear gaps.
+  const RATE_START = TOUCH ? 0.4 : 0.25; // seconds off before a speed nudge starts
+  const RATE_GAP_MS = TOUCH ? 12000 : 9000; // rest between nudges
   function fix(kind) {
     lastFixAt = now();
     stats[kind + 's']++;
@@ -668,6 +724,7 @@
     scheduleStart();
     syncTick();
     renderPlayBtn();
+    if (!dragging) frameLoop(); // show the new position right away
   }
   const currentPos = () => (playerReady && loadedVid === S?.videoId ? (S.playing ? expectedPos() : S.pos) : expectedPos());
   function togglePlay() {
@@ -826,7 +883,7 @@
     document.addEventListener('webkitfullscreenchange', syncFsClass);
 
     window.addEventListener('popstate', () => location.reload());
-    requestAnimationFrame(frameLoop);
+    frameLoop();
   }
 
   // ---------------- fullscreen ----------------
@@ -1035,7 +1092,9 @@
     });
     sc.addEventListener('pointerdown', (e) => {
       if (!playerReady || !S?.videoId) return;
+      const was = dragging;
       dragging = true; dragPos = posFromEvent(e);
+      if (!was) frameLoop(); // switch the bar to every-frame updates while dragging
       sc.setPointerCapture(e.pointerId);
       sc.classList.add('drag');
     });
@@ -1063,8 +1122,14 @@
     last[key] = val;
     if (prop === 'text') el.textContent = val; else el.style[prop] = val;
   }
+  // The progress bar and clock only change visibly a few times per second, so they're
+  // updated 4x a second (every frame only while dragging). An every-frame loop kept the
+  // page's main thread busy 60x a second next to the video for nothing.
+  let loopT = 0;
   function frameLoop() {
-    requestAnimationFrame(frameLoop);
+    clearTimeout(loopT);
+    if (dragging) requestAnimationFrame(frameLoop);
+    else loopT = setTimeout(frameLoop, 250);
     if (!S || document.hidden) return;
     const ready = playerReady && loadedVid === S.videoId && S.videoId;
     const dur = ready ? player.getDuration() || 0 : 0;
