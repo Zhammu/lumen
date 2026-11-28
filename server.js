@@ -53,6 +53,7 @@ function getRoom(code, create) {
     room = {
       code,
       members: new Map(),
+      leaving: new Map(), // id -> { color, timer } for members who dropped and may reconnect
       messages: [],
       history: [],
       colorIdx: Math.floor(Math.random() * COLORS.length),
@@ -116,6 +117,69 @@ async function fetchMeta(id) {
   }
 }
 
+// ---- YouTube search (reads the public results page; no API key needed) ----
+const searchCache = new Map();
+const ytText = (t) => (t ? t.simpleText ?? (t.runs || []).map((r) => r.text).join('') : '') || '';
+
+function collectVideos(node, out, seen) {
+  if (!node || typeof node !== 'object' || out.length >= 40) return;
+  if (Array.isArray(node)) { for (const x of node) collectVideos(x, out, seen); return; }
+  const v = node.videoRenderer;
+  if (v && v.videoId) {
+    if (!seen.has(v.videoId)) {
+      seen.add(v.videoId);
+      const badges = JSON.stringify(v.badges || []) + JSON.stringify(v.thumbnailOverlays || []);
+      out.push({
+        id: v.videoId,
+        title: ytText(v.title),
+        channel: ytText(v.ownerText) || ytText(v.longBylineText),
+        duration: ytText(v.lengthText),
+        views: ytText(v.shortViewCountText) || ytText(v.viewCountText),
+        age: ytText(v.publishedTimeText),
+        live: !v.lengthText && /LIVE/.test(badges),
+      });
+    }
+    return;
+  }
+  const l = node.lockupViewModel;
+  if (l && l.contentId && /VIDEO/.test(l.contentType || '') && !seen.has(l.contentId)) {
+    seen.add(l.contentId);
+    try {
+      const md = l.metadata?.lockupMetadataViewModel;
+      const rows = md?.metadata?.contentMetadataViewModel?.metadataRows || [];
+      const parts = rows.flatMap((r) => (r.metadataParts || []).map((p) => p.text?.content)).filter(Boolean);
+      const dur = JSON.stringify(l.contentImage || {}).match(/"text":"(\d+(?::\d+)+)"/);
+      out.push({ id: l.contentId, title: md?.title?.content || '', channel: parts[0] || '', duration: dur ? dur[1] : '', views: parts[1] || '', age: parts[2] || '', live: false });
+    } catch {}
+    return;
+  }
+  for (const k in node) collectVideos(node[k], out, seen);
+}
+
+async function ytSearch(q) {
+  const key = q.toLowerCase();
+  const hit = searchCache.get(key);
+  if (hit && Date.now() - hit.t < 10 * 60 * 1000) return hit.items;
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}&sp=${encodeURIComponent('EgIQAQ%3D%3D')}&hl=en`;
+  const r = await fetch(url, {
+    signal: AbortSignal.timeout(8000),
+    headers: {
+      'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36',
+      'Accept-Language': 'en-US,en;q=0.9',
+      Cookie: 'CONSENT=YES+1; SOCS=CAI',
+    },
+  });
+  if (!r.ok) throw new Error('search ' + r.status);
+  const html = await r.text();
+  const m = html.match(/(?:var ytInitialData|window\["ytInitialData"\]) = (\{.*?\});<\/script>/s);
+  if (!m) throw new Error('no data');
+  const items = [];
+  collectVideos(JSON.parse(m[1]), items, new Set());
+  searchCache.set(key, { t: Date.now(), items });
+  if (searchCache.size > 300) searchCache.delete(searchCache.keys().next().value);
+  return items;
+}
+
 // ---- HTTP ----
 function json(res, code, body) {
   res.writeHead(code, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
@@ -136,6 +200,12 @@ const server = http.createServer(async (req, res) => {
     const code = p.slice(10).toUpperCase();
     const room = rooms.get(code);
     return json(res, 200, { exists: !!room, members: room ? room.members.size : 0 });
+  }
+  if (p === '/api/search') {
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 100);
+    if (!q) return json(res, 400, { error: 'empty' });
+    try { return json(res, 200, { items: await ytSearch(q) }); }
+    catch (e) { return json(res, 502, { error: 'search unavailable' }); }
   }
   if (p === '/api/meta') {
     const id = url.searchParams.get('id') || '';
@@ -181,7 +251,22 @@ wss.on('connection', (ws) => {
       if (!CODE_RE.test(code)) return send(ws, { t: 'error', error: 'bad-room' });
       room = getRoom(code, true);
       const name = String(m.name || '').trim().slice(0, 24) || 'Guest';
-      me = { id: crypto.randomUUID().slice(0, 8), name, color: COLORS[room.colorIdx++ % COLORS.length], ws };
+      // A stable client id keeps "who is me" the same across reconnects (phones drop
+      // sockets whenever the app is backgrounded), so chat sides never flip.
+      const id = typeof m.cid === 'string' && /^[A-Za-z0-9]{8,32}$/.test(m.cid) ? m.cid : crypto.randomUUID().slice(0, 8);
+      const prev = room.members.get(id);
+      const pending = room.leaving.get(id);
+      let color;
+      if (prev) {
+        color = prev.color;
+        try { prev.ws.close(4000, 'replaced'); } catch {}
+      } else if (pending) {
+        clearTimeout(pending.timer);
+        room.leaving.delete(id);
+        color = pending.color;
+      } else color = COLORS[room.colorIdx++ % COLORS.length];
+      const rejoin = !!(prev || pending);
+      me = { id, name, color, ws };
       room.members.set(me.id, me);
       room.emptySince = 0;
       send(ws, {
@@ -194,7 +279,7 @@ wss.on('connection', (ws) => {
         history: room.history,
       });
       broadcast(room, { t: 'members', members: memberList(room) });
-      sys(room, `${me.name} joined`);
+      if (!rejoin) sys(room, `${me.name} joined`);
       return;
     }
 
@@ -267,9 +352,16 @@ wss.on('connection', (ws) => {
 
   ws.on('close', () => {
     if (!room || !me) return;
+    if (room.members.get(me.id) !== me) return; // replaced by a newer connection of the same client
     room.members.delete(me.id);
     broadcast(room, { t: 'members', members: memberList(room) });
-    sys(room, `${me.name} left`);
+    // Only announce "left" if they don't come back shortly (e.g. a phone switching apps).
+    const gone = me;
+    const timer = setTimeout(() => {
+      room.leaving.delete(gone.id);
+      sys(room, `${gone.name} left`);
+    }, 20000);
+    room.leaving.set(gone.id, { color: gone.color, timer });
     if (room.members.size === 0) room.emptySince = now();
   });
 });

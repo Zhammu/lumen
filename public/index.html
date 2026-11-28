@@ -79,7 +79,11 @@
           <span class="hide-sm">Invite</span>
         </button>
         <div class="avatars glass pill" id="avatars" title=""></div>
-        <button class="pill glass accent" id="videoBtn">
+        <button class="pill glass" id="browseBtn" title="Browse YouTube">
+          <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4" /><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke="none" /></svg>
+          <span class="hide-sm">Browse</span>
+        </button>
+        <button class="pill glass accent" id="videoBtn" title="Paste a link">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
           <span class="hide-sm">Video</span>
         </button>
@@ -100,6 +104,7 @@
             <input id="emptyInput" placeholder="youtube.com/watch?v=…" />
             <button class="btn primary" type="submit">Play</button>
           </form>
+          <button class="empty-browse" id="emptyBrowse" type="button">or browse YouTube →</button>
         </div>
 
         <button class="tap-sync" id="tapSync" hidden>
@@ -141,9 +146,6 @@
             </button>
             <input type="range" id="volRange" min="0" max="100" value="100" aria-label="Volume" />
           </div>
-          <button class="sync-chip" id="syncChip" title="Sync status">
-            <i></i><span class="mono" id="syncText">idle</span>
-          </button>
           <button class="ctl" id="fsBtn" aria-label="Fullscreen" title="Fullscreen (F)">
             <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
           </button>
@@ -204,6 +206,23 @@
       <div class="history" id="historyWrap" hidden>
         <span class="eyebrow">Played in this room</span>
         <div class="history-list" id="historyList"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- ================= YOUTUBE BROWSER (floating window) ================= -->
+  <div class="scrim br-scrim" id="browser" hidden>
+    <div class="browser glass pop" role="dialog" aria-label="Browse YouTube">
+      <div class="br-head">
+        <form class="br-search" id="brForm" autocomplete="off">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
+          <input id="brInput" type="search" enterkeyhint="search" placeholder="Search YouTube or paste a link" />
+        </form>
+        <button class="br-close" id="brClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </div>
+      <div class="br-chips" id="brChips"></div>
+      <div class="br-body" id="brBody">
+        <div class="br-grid" id="brGrid"></div>
       </div>
     </div>
   </div>

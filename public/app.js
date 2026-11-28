@@ -195,26 +195,44 @@
   }
   function history_push(p) { try { history.pushState(null, '', p); } catch {} }
 
+  // One id per browser tab, kept across reloads and reconnects, so the server
+  // always knows which chat messages are "mine".
+  const newCid = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+  let cid = (() => { try { return sessionStorage.getItem('lumen:cid'); } catch { return null; } })() || newCid();
+  const saveCid = () => { try { sessionStorage.setItem('lumen:cid', cid); } catch {} };
+  saveCid();
+
   function connect() {
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    ws = new WebSocket(`${proto}://${location.host}/ws`);
-    ws.onopen = () => {
+    const sock = new WebSocket(`${proto}://${location.host}/ws`);
+    ws = sock;
+    sock.onopen = () => {
       reconnectDelay = 500;
       samples.length = 0;
       pingBurst(1);
-      send({ t: 'hello', room: code, name: myName });
+      send({ t: 'hello', room: code, name: myName, cid });
       pingBurst(8);
     };
-    ws.onmessage = (e) => {
+    sock.onmessage = (e) => {
       let m; try { m = JSON.parse(e.data); } catch { return; }
       handle(m);
     };
-    ws.onclose = () => {
-      setSync('bad', 'offline');
-      setTimeout(connect, reconnectDelay);
+    sock.onclose = (e) => {
+      if (sock !== ws) return; // an old socket we already replaced
+      // 4000 = another tab is using this id (e.g. a duplicated tab): take a fresh one.
+      if (e.code === 4000) { cid = newCid(); saveCid(); }
+      clearTimeout(reconnectTimer);
+      reconnectTimer = setTimeout(connect, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 1.7, 6000);
     };
   }
+  let reconnectTimer;
+  // Phones freeze background tabs; reconnect right away when the page comes back.
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible' || !code || !ws) return;
+    if (ws.readyState > 1) { clearTimeout(reconnectTimer); reconnectDelay = 500; connect(); }
+    else pingBurst(4);
+  });
   setInterval(() => send({ t: 'ping', c: now() }), 2500);
   // Free hosts sleep after a few idle minutes of HTTP traffic; keep the server awake while a room is open.
   setInterval(() => { if (code) fetch('/api/health', { cache: 'no-store' }).catch(() => {}); }, 4 * 60 * 1000);
@@ -484,19 +502,12 @@
   window.__lumen = () => ({
     state: S, expected: expectedPos(), player: playerReady ? playerTime() : null,
     driftMs: playerReady ? Math.round((playerTime() - expectedPos()) * 1000) : null,
-    offsetMs: +offset.toFixed(2), rttMs: +rtt.toFixed(1), fineRate, seekLead,
+    offsetMs: +offset.toFixed(2), rttMs: +rtt.toFixed(1), fineRate, seekLead, status: syncStatus, cid,
   });
 
-  let lastSync = '';
-  function setSync(cls, text) {
-    const k = cls + text;
-    if (k === lastSync) return;
-    lastSync = k;
-    const chip = $('#syncChip');
-    chip.className = 'sync-chip ' + cls;
-    $('#syncText').textContent = text;
-    chip.title = `Clock offset ${offset.toFixed(1)}ms · RTT ${rtt.toFixed(0)}ms · ${fineRate ? 'smooth rate correction' : 'seek correction'}`;
-  }
+  // Sync status is kept for the __lumen() debug hook only; it is no longer shown in the UI.
+  let syncStatus = 'idle';
+  function setSync(cls, text) { syncStatus = text; }
 
   // ---------------- actions (optimistic) ----------------
   function act(type, pos) {
@@ -570,6 +581,22 @@
 
     bindScrubber();
 
+    // YouTube browser
+    $('#browseBtn').onclick = openBrowser;
+    $('#emptyBrowse').onclick = openBrowser;
+    $('#brClose').onclick = closeBrowser;
+    $('#browser').onclick = (e) => { if (e.target.id === 'browser') closeBrowser(); };
+    $('#brInput').oninput = onBrowserInput;
+    $('#brInput').onkeydown = (e) => { if (e.key === 'Escape') closeBrowser(); };
+    $('#brForm').onsubmit = (e) => {
+      e.preventDefault();
+      clearTimeout(brTimer);
+      const v = $('#brInput').value;
+      const id = parseVideoId(v);
+      if (id) playFromBrowser(id, parseStart(v));
+      else { runSearch(v); $('#brInput').blur(); }
+    };
+
     // video picker
     $('#videoBtn').onclick = openPicker;
     $('#pickerClose').onclick = () => closeSheet($('#picker'));
@@ -635,6 +662,8 @@
     document.addEventListener('keydown', (e) => {
       if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (!$('#picker').hidden) { if (e.key === 'Escape') closeSheet($('#picker')); return; }
+      if (!$('#browser').hidden) { if (e.key === 'Escape') closeBrowser(); return; }
+      if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) { toggleFs(); return; }
       if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
       else if (e.key === 'ArrowLeft' || e.key === 'j') nudge(e.key === 'j' ? -10 : -5);
       else if (e.key === 'ArrowRight' || e.key === 'l') nudge(e.key === 'l' ? 10 : 5);
@@ -657,8 +686,135 @@
 
   function toggleFs() {
     const st = $('#stage');
-    if (document.fullscreenElement) document.exitFullscreen();
-    else st.requestFullscreen?.().catch(() => {});
+    const fsEl = document.fullscreenElement || document.webkitFullscreenElement;
+    if (fsEl) { (document.exitFullscreen || document.webkitExitFullscreen).call(document); return; }
+    if (document.body.classList.contains('pseudo-fs')) { document.body.classList.remove('pseudo-fs'); return; }
+    const req = st.requestFullscreen || st.webkitRequestFullscreen;
+    const pseudo = () => document.body.classList.add('pseudo-fs'); // iPhone: no element fullscreen
+    if (!req) return pseudo();
+    try {
+      Promise.resolve(req.call(st))
+        .then(() => screen.orientation?.lock?.('landscape').catch(() => {}))
+        .catch(pseudo);
+    } catch { pseudo(); }
+  }
+
+  // ---------------- YouTube browser ----------------
+  const FEEDS = [
+    ['For you', 'trending videos today'],
+    ['Music', 'new music video official'],
+    ['Gaming', 'gaming highlights'],
+    ['Trailers', 'official trailer'],
+    ['Podcasts', 'podcast full episode'],
+    ['Comedy', 'stand up comedy'],
+    ['Sports', 'sports highlights'],
+    ['Tech', 'tech review'],
+    ['Anime', 'anime'],
+    ['Lofi', 'lofi hip hop'],
+    ['News', 'news today'],
+  ];
+  let brQuery = '', brSeq = 0;
+
+  function openBrowser() {
+    const chips = $('#brChips');
+    if (!chips.children.length) {
+      FEEDS.forEach(([label, q], i) => {
+        const b = document.createElement('button');
+        b.className = 'chip'; b.type = 'button'; b.textContent = label;
+        b.onclick = () => { $('#brInput').value = ''; runSearch(q, b); };
+        chips.append(b);
+      });
+    }
+    openSheet($('#browser'));
+    if (!brQuery) runSearch(FEEDS[0][1], chips.children[0]);
+  }
+  function closeBrowser() { closeSheet($('#browser')); }
+
+  function setChip(btn) {
+    [...$('#brChips').children].forEach((c) => c.classList.toggle('on', c === btn));
+  }
+
+  async function runSearch(q, chip) {
+    q = q.trim();
+    if (!q) return;
+    setChip(chip || null);
+    brQuery = q;
+    const seq = ++brSeq;
+    const grid = $('#brGrid');
+    grid.innerHTML = '';
+    for (let i = 0; i < 8; i++) {
+      grid.insertAdjacentHTML('beforeend', '<div class="vcard skel"><div class="vthumb"></div><div class="vtitle">loading loading loading</div><div class="vmeta">loading</div></div>');
+    }
+    $('#brBody').scrollTop = 0;
+    try {
+      const r = await fetch('/api/search?q=' + encodeURIComponent(q));
+      const j = await r.json();
+      if (seq !== brSeq) return;
+      if (!r.ok) throw new Error(j.error);
+      renderResults(j.items || []);
+    } catch {
+      if (seq !== brSeq) return;
+      grid.innerHTML = '<div class="br-note">YouTube search isn’t answering right now.<br>You can still paste a link in the box above.</div>';
+    }
+  }
+
+  function renderResults(items) {
+    const grid = $('#brGrid');
+    grid.innerHTML = '';
+    if (!items.length) { grid.innerHTML = '<div class="br-note">No videos found. Try different words.</div>'; return; }
+    items.forEach((v, i) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'vcard';
+      card.style.animationDelay = Math.min(i, 12) * 35 + 'ms';
+      const th = document.createElement('div'); th.className = 'vthumb';
+      const img = document.createElement('img'); img.loading = 'lazy'; img.alt = ''; img.src = thumb(v.id, 'mqdefault');
+      th.append(img);
+      if (v.duration || v.live) {
+        const d = document.createElement('span');
+        d.className = 'vdur' + (v.live ? ' live' : '');
+        d.textContent = v.live ? 'LIVE' : v.duration;
+        th.append(d);
+      }
+      const t = document.createElement('div'); t.className = 'vtitle'; t.textContent = v.title || 'Untitled';
+      const m = document.createElement('div'); m.className = 'vmeta';
+      m.textContent = [v.channel, v.views, v.age].filter(Boolean).join(' · ');
+      card.append(th, t, m);
+      card.onclick = () => playFromBrowser(v.id);
+      grid.append(card);
+    });
+  }
+
+  function playFromBrowser(id, start = 0) {
+    loadVideo(id, start);
+    closeBrowser();
+    toast('Playing for everyone');
+  }
+
+  // Typing a link shows a one-tap card; typing words searches (debounced).
+  let brTimer;
+  function onBrowserInput() {
+    const v = $('#brInput').value;
+    clearTimeout(brTimer);
+    const id = parseVideoId(v);
+    if (id) {
+      const start = parseStart(v);
+      const grid = $('#brGrid');
+      grid.innerHTML = '';
+      const b = document.createElement('button');
+      b.type = 'button'; b.className = 'br-link';
+      const img = document.createElement('img'); img.src = thumb(id, 'mqdefault'); img.alt = '';
+      const txt = document.createElement('div');
+      txt.innerHTML = '<b>Play this link for everyone</b><div class="vmeta"></div>';
+      txt.querySelector('.vmeta').textContent = v.trim();
+      b.append(img, txt);
+      b.onclick = () => playFromBrowser(id, start);
+      grid.append(b);
+      setChip(null);
+      brQuery = '';
+      return;
+    }
+    if (v.trim().length >= 2) brTimer = setTimeout(() => runSearch(v), 550);
   }
 
   function openPicker() {
