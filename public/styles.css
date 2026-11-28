@@ -214,7 +214,8 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 .frame {
   position: relative; width: 100%;
   aspect-ratio: 16 / 9;
-  max-height: calc(100dvh - 200px);
+  /* shrink the width (not the height) so the frame always stays exactly 16:9 */
+  width: min(100%, calc((100dvh - 200px) * 16 / 9));
   margin: 0 auto;
   border-radius: 26px; overflow: hidden;
   background: #000;
@@ -222,7 +223,38 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   transition: box-shadow 1.2s var(--ease);
 }
 .frame { container-type: inline-size; }
-.frame #yt, .frame iframe { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
+/* The YouTube player is made taller than the 16:9 frame. The video still fills the
+   frame exactly, while YouTube's own title bar, "More videos" shelf and logo land in
+   the extra strips above/below, which the frame clips away. */
+.frame #yt, .frame iframe {
+  position: absolute; left: 0; width: 100%; border: 0;
+  top: -120px; height: calc(100% + 240px);
+  pointer-events: none;
+}
+
+.veil {
+  position: absolute; inset: 0; z-index: 2; pointer-events: none;
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
+  background: radial-gradient(70% 70% at 50% 50%, rgba(0, 0, 0, 0.25), rgba(0, 0, 0, 0.6));
+  -webkit-backdrop-filter: blur(6px) saturate(120%); backdrop-filter: blur(6px) saturate(120%);
+  opacity: 0; transition: opacity 0.35s var(--ease);
+}
+.veil.on { opacity: 1; }
+.veil-orb {
+  width: 76px; height: 76px; border-radius: 50%; display: grid; place-items: center;
+  background: radial-gradient(circle at 35% 30%, rgba(255, 255, 255, 0.4), rgba(255, 255, 255, 0.08) 60%);
+  -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55), 0 12px 40px -8px rgba(0, 0, 0, 0.6);
+  transform: scale(0.8); transition: transform 0.5s var(--spring);
+}
+.veil.on .veil-orb { transform: none; }
+.veil-orb svg { fill: #fff; stroke: none; width: 30px; height: 30px; margin-left: 4px; }
+.veil-text { font-size: 13px; font-weight: 550; color: rgba(255, 255, 255, 0.85); padding: 5px 12px; border-radius: 99px; background: rgba(0, 0, 0, 0.35); }
+@container (max-width: 560px) {
+  .veil-orb { width: 52px; height: 52px; }
+  .veil-orb svg { width: 22px; height: 22px; }
+  .veil-text { font-size: 12px; }
+}
 .shield { position: absolute; inset: 0; z-index: 2; cursor: pointer; }
 .frame.has-video { background: #000; }
 
@@ -372,7 +404,7 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 
 /* fullscreen stage */
 .stage:fullscreen { background: #000; padding: 20px; justify-content: center; }
-.stage:fullscreen .frame { max-height: calc(100vh - 110px); width: auto; height: 100%; border-radius: 18px; }
+.stage:fullscreen .frame { width: min(100%, calc((100vh - 110px) * 16 / 9)); border-radius: 18px; }
 .stage:fullscreen .controls, .stage:fullscreen .nowplaying { max-width: 1100px; }
 .stage:fullscreen .nowplaying { display: none; }
 .stage:fullscreen.idle { cursor: none; }

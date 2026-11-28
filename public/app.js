@@ -292,7 +292,7 @@
       const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos) }[S.action];
       if (label) toast(`${S.by} ${label}`);
     }
-    driftWin.length = 0; badCount = 0;
+    driftWin.length = 0; badCount = 0; holdUntil = 0;
     scheduleStart();
     renderNowPlaying();
   }
@@ -387,8 +387,10 @@
   }
 
   // Some videos accept arbitrary playback rates (smooth correction), others only 0.25 steps.
+  let coarseRate = false; // 1.25x available for catching up
   function probeFineRate() {
     fineRate = false;
+    try { coarseRate = (player.getAvailablePlaybackRates() || []).includes(1.25); } catch {}
     try {
       player.setPlaybackRate(1.05);
       setTimeout(() => {
@@ -423,6 +425,19 @@
   }
 
   // ---------------- the sync loop ----------------
+  // Corrections are chosen so they never cause new buffering:
+  //   ahead  → pause in place for exactly the lead (video is already loaded)
+  //   behind → play slightly faster until caught up
+  //   far off (> 4s behind / > 6s ahead) → seek, with growing back-off so a slow
+  //   connection can never fall into a seek → buffer → seek loop.
+  let holdUntil = 0, bufferingSince = 0, settleUntil = 0, seekBackoff = 2500;
+
+  function updateVeil(show, label) {
+    const v = $('#veil');
+    v.classList.toggle('on', show);
+    if (label != null) $('#veilText').textContent = label;
+  }
+
   function syncTick() {
     if (!playerReady || !S?.videoId || loadedVid !== S.videoId || typeof player.getPlayerState !== 'function') return;
     const t = now();
@@ -435,15 +450,27 @@
     const cur = playerTime();
 
     if (!wantPlay) {
-      wantPlaySince = 0;
+      wantPlaySince = 0; holdUntil = 0; bufferingSince = 0;
       if (autoplayBlocked) { autoplayBlocked = false; $('#tapSync').hidden = true; }
       if (st === YS.PLAYING || st === YS.BUFFERING) player.pauseVideo();
       setRate(1);
       if (!ended) {
         const target = dur ? Math.min(exp, dur - 0.05) : exp;
-        if (Math.abs(cur - target) > 0.2 && t - lastSeekAt > 700) seekTo(target);
+        if (Math.abs(cur - target) > 0.5 && t - lastSeekAt > 1500) seekTo(target);
       }
+      updateVeil(!scheduled, ended ? 'Ended · tap to replay' : S.by && S.action === 'pause' ? `Paused by ${S.by === myName ? 'you' : S.by}` : 'Paused');
       setSync(scheduled ? 'warn' : 'ok', scheduled ? 'starting…' : ended ? 'ended' : 'paused');
+      return;
+    }
+    updateVeil(false);
+
+    // Holding still because we were ahead of everyone.
+    if (holdUntil) {
+      if (t < holdUntil) return;
+      holdUntil = 0;
+      driftWin.length = 0;
+      settleUntil = t + 600;
+      player.playVideo();
       return;
     }
 
@@ -458,39 +485,77 @@
       return;
     }
     wantPlaySince = 0;
-    if (st === YS.BUFFERING) { setSync('warn', 'buffering'); return; }
+    if (st === YS.BUFFERING) {
+      if (!bufferingSince) bufferingSince = t;
+      setSync('warn', 'buffering');
+      return;
+    }
+    if (bufferingSince) {
+      // Just recovered from buffering: give playback a moment before judging drift.
+      bufferingSince = 0;
+      driftWin.length = 0;
+      settleUntil = t + 900;
+    }
+    if (t < settleUntil) return;
 
     const d = cur - exp; // + ahead, - behind
     driftWin.push(d);
     if (driftWin.length > 5) driftWin.shift();
+    if (driftWin.length < 3) return;
     const med = [...driftWin].sort((a, b) => a - b)[driftWin.length >> 1];
+    const a = Math.abs(med);
 
-    // Calibrate how far ahead we must seek to land on time after buffering.
-    if (calib && t - calib.t > 1200) {
-      seekLead = clamp(seekLead - med * 0.7, 0, 2.5);
+    // Calibrate how far ahead we must seek to land on time after loading.
+    if (calib && t - calib.t > 1500) {
+      seekLead = clamp(seekLead - med * 0.6, 0, 1.5);
       calib = null;
     }
+    if (t - lastSeekAt > 20000) seekBackoff = 2500;
 
-    const seekThreshold = fineRate ? 0.9 : 0.28;
-    if (Math.abs(med) > seekThreshold && t - lastSeekAt > 1600) {
-      if (++badCount >= 2) {
-        badCount = 0;
+    // Behind, and the moment we need is already downloaded: a jump there is instant.
+    const bufEnd = dur * (player.getVideoLoadedFraction?.() || 0);
+    const target = exp + seekLead;
+    if (med < -0.9 && bufEnd - target > 1.5 && t - lastSeekAt > 3000) {
+      setRate(1);
+      seekTo(target);
+      calib = { t };
+      driftWin.length = 0;
+      return;
+    }
+
+    // Far off and not downloaded yet: seek, but back off so we can't loop.
+    if (med < -4 || med > 6) {
+      if (t - lastSeekAt > seekBackoff) {
         setRate(1);
-        seekTo(exp + seekLead);
-        calib = { t: now() };
+        seekTo(exp + (med < 0 ? seekLead : 0));
+        calib = med < 0 ? { t } : null;
+        seekBackoff = Math.min(seekBackoff * 2, 30000);
         driftWin.length = 0;
         setSync('warn', 'resyncing');
-        return;
       }
-    } else badCount = 0;
-
-    if (fineRate) {
-      const a = Math.abs(med);
-      let r = 1;
-      if (a > 0.035) r = med > 0 ? (a > 0.25 ? 0.9 : 0.95) : (a > 0.25 ? 1.1 : 1.05);
-      else if (curRate !== 1 && a > 0.012) r = curRate; // hysteresis
-      setRate(r);
+      return;
     }
+
+    // Ahead: pause in place for the lead — no loading involved.
+    if (med > 0.3) {
+      setRate(1);
+      player.pauseVideo();
+      holdUntil = t + Math.max(0, med - 0.08) * 1000;
+      driftWin.length = 0;
+      return;
+    }
+
+    // Behind (or slightly ahead with fine rates): nudge the speed.
+    let r = 1;
+    if (fineRate) {
+      if (med < -0.04) r = med < -0.4 ? 1.1 : 1.05;
+      else if (med > 0.04) r = 0.95;
+      else if (curRate !== 1 && a > 0.015) r = curRate; // hysteresis
+    } else if (coarseRate) {
+      if (med < -0.3) r = 1.25;
+      else if (curRate > 1 && med < -0.05) r = curRate; // keep going until close
+    }
+    setRate(r);
 
     driftShown = driftShown * 0.7 + med * 0.3;
     const ms = Math.round(Math.abs(driftShown) * 1000);
@@ -520,6 +585,7 @@
     if (type === 'pause') S = { ...S, playing: false, pos, at: serverNow() };
     if (type === 'seek') S = { ...S, pos, at: serverNow() + lead };
     driftWin.length = 0;
+    holdUntil = 0;
     send({ t: type, pos });
     scheduleStart();
     syncTick();
