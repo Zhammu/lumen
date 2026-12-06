@@ -1,4 +1,4 @@
-// lumen — YouTube watch party server
+// WatchRoom — YouTube watch party server
 // Serves the static app and runs the realtime room / sync / chat protocol over WebSockets.
 
 const http = require('http');
@@ -81,8 +81,12 @@ function broadcast(room, msg, except) {
   }
 }
 
+// Profile photos: small JPEG/PNG/WebP data URLs made by the client (128px), size-capped.
+const AVATAR_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+const cleanAvatar = (a) => (typeof a === 'string' && a.length <= 40000 && AVATAR_RE.test(a) ? a : '');
+
 function memberList(room) {
-  return [...room.members.values()].map((m) => ({ id: m.id, name: m.name, color: m.color }));
+  return [...room.members.values()].map((m) => ({ id: m.id, name: m.name, color: m.color, avatar: m.avatar || '' }));
 }
 
 function pushMessage(room, msg) {
@@ -227,7 +231,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---- WebSocket protocol ----
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 16 * 1024 });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 }); // room for a small profile photo
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
@@ -266,7 +270,7 @@ wss.on('connection', (ws) => {
         color = pending.color;
       } else color = COLORS[room.colorIdx++ % COLORS.length];
       const rejoin = !!(prev || pending);
-      me = { id, name, color, ws };
+      me = { id, name, color, avatar: cleanAvatar(m.avatar), ws };
       room.members.set(me.id, me);
       room.emptySince = 0;
       send(ws, {
@@ -346,6 +350,17 @@ wss.on('connection', (ws) => {
         broadcast(room, { t: 'typing', uid: me.id, name: me.name }, ws);
         break;
       }
+      case 'profile': {
+        const name = String(m.name || '').trim().slice(0, 24) || me.name;
+        const avatar = cleanAvatar(m.avatar);
+        if (name === me.name && avatar === (me.avatar || '')) return;
+        const old = me.name;
+        me.name = name;
+        me.avatar = avatar;
+        broadcast(room, { t: 'members', members: memberList(room) });
+        if (old !== name) sys(room, `${old} is now ${name}`);
+        break;
+      }
       case 'rename': {
         const name = String(m.name || '').trim().slice(0, 24);
         if (!name || name === me.name) return;
@@ -388,5 +403,5 @@ setInterval(() => {
 }, 20000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`\n  lumen is live →  http://localhost:${PORT}\n`);
+  console.log(`\n  WatchRoom is live →  http://localhost:${PORT}\n`);
 });

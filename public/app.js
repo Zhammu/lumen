@@ -1,4 +1,4 @@
-/* lumen — client
+/* WatchRoom — client
  * Sync model: the server holds one authoritative state per room
  *   { videoId, playing, pos, at }  →  position(t) = pos + (t - at) / 1000   (when playing)
  * where `at` is in SERVER time. Each client estimates its clock offset to the server
@@ -84,31 +84,23 @@
   function showLanding() {
     $('#landing').hidden = false;
     $('#room').hidden = true;
-    const ni = $('#nameInput');
-    ni.value = store.get('lumen:name', '');
-    $('#createBtn').onclick = async () => {
-      const name = ni.value.trim();
-      if (!name) { ni.focus(); shake(ni); return; }
-      store.set('lumen:name', name);
+    $('#createBtn').onclick = () => ensureProfile(async () => {
       try {
         const r = await fetch('/api/new', { method: 'POST' });
         const { code } = await r.json();
-        enterRoom(code, name);
+        enterRoom(code, profile.name());
       } catch { $('#landingErr').textContent = 'Could not reach the server.'; }
-    };
+    });
     const ci = $('#codeInput');
     ci.addEventListener('input', () => { ci.value = ci.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); $('#landingErr').textContent = ''; });
     $('#joinForm').onsubmit = async (e) => {
       e.preventDefault();
       const code = ci.value.trim().toUpperCase();
-      const name = ni.value.trim();
       if (code.length !== 6) { shake(ci); return; }
-      if (!name) { ni.focus(); shake(ni); return; }
-      store.set('lumen:name', name);
       try {
         const r = await (await fetch('/api/room/' + code)).json();
         if (!r.exists) { $('#landingErr').textContent = 'No room with that code.'; shake(ci); return; }
-        enterRoom(code, name);
+        ensureProfile(() => enterRoom(code, profile.name()));
       } catch { $('#landingErr').textContent = 'Could not reach the server.'; }
     };
   }
@@ -120,22 +112,117 @@
     $('#landing').hidden = true;
     const gate = $('#gate');
     $('#gateCode').textContent = code;
-    const gn = $('#gateName');
-    gn.value = store.get('lumen:name', '');
     openSheet(gate);
     fetch('/api/room/' + code).then((r) => r.json()).then((r) => {
       $('#gateInfo').textContent = r.members ? `${r.members} ${r.members === 1 ? 'person is' : 'people are'} watching right now.` : 'Join to watch in sync.';
     }).catch(() => {});
-    const go = () => {
-      const name = gn.value.trim();
-      if (!name) { gn.focus(); shake(gn); return; }
-      store.set('lumen:name', name);
-      closeSheet(gate);
-      enterRoom(code, name); // click = user gesture → allows audio autoplay
+    // the click (on Join, or on Save in the profile sheet) is the user gesture that allows audio autoplay
+    $('#gateBtn').onclick = () => ensureProfile(() => { closeSheet(gate); enterRoom(code, profile.name()); });
+    setTimeout(() => $('#gateBtn').focus(), 300);
+  }
+
+  // ============================================================
+  // PROFILE: a name and an optional photo, kept in this browser so you never type them again
+  // ============================================================
+  const AV_RE = /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+  const AV_MAX = 40000;
+  const okAvatar = (a) => (typeof a === 'string' && a.length <= AV_MAX && AV_RE.test(a) ? a : '');
+  const profile = {
+    name: () => String(store.get('lumen:name', '')).trim().slice(0, 24),
+    avatar: () => okAvatar(store.get('lumen:avatar', '')),
+  };
+  const PERSON = '<svg viewBox="0 0 24 24" style="width:62%;height:62%;fill:currentColor;stroke:none"><circle cx="12" cy="8.5" r="4" /><path d="M4 20.5c.8-4.2 4-6.5 8-6.5s7.2 2.3 8 6.5z" /></svg>';
+  function paintAv(el, name, avatar) {
+    el.style.backgroundImage = avatar ? `url("${avatar}")` : '';
+    if (avatar) el.textContent = '';
+    else if (name) el.textContent = initials(name);
+    else el.innerHTML = PERSON;
+  }
+  function renderProfile() {
+    const n = profile.name(), a = profile.avatar();
+    document.querySelectorAll('[data-profile]').forEach((b) => {
+      paintAv(b.querySelector('.pf-av'), n, a);
+      b.querySelector('.pf-name').textContent = n || 'Set your name';
+    });
+  }
+  function ensureProfile(then) {
+    if (profile.name()) then();
+    else openProfile(then, true);
+  }
+  let profileDraft = '', profileThen = null;
+  function openProfile(then = null, first = false) {
+    profileThen = then;
+    profileDraft = profile.avatar();
+    $('#profileEyebrow').textContent = first ? 'Welcome to WatchRoom' : 'Your profile';
+    $('#profileTitle').textContent = first ? 'First, who’s watching?' : 'How should friends see you?';
+    $('#profileSave').textContent = first ? 'Continue' : 'Save';
+    $('#profileName').value = profile.name();
+    paintDraft();
+    openSheet($('#profile'));
+    setTimeout(() => $('#profileName').focus(), 250);
+  }
+  function paintDraft() {
+    paintAv($('#profilePreview'), $('#profileName').value.trim(), profileDraft);
+    $('#profileRemove').hidden = !profileDraft;
+  }
+  // Center-crop and shrink the photo to a small JPEG so it is cheap to share with the room.
+  function shrinkPhoto(file) {
+    return new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(file);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        if (!side) return reject(new Error('empty'));
+        const c = document.createElement('canvas');
+        c.width = c.height = 128;
+        const g = c.getContext('2d');
+        g.fillStyle = '#272727'; g.fillRect(0, 0, 128, 128);
+        g.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 128, 128);
+        for (const q of [0.85, 0.7, 0.55, 0.4]) {
+          const d = c.toDataURL('image/jpeg', q);
+          if (d.length <= AV_MAX) return resolve(d);
+        }
+        reject(new Error('too big'));
+      };
+      img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+      img.src = url;
+    });
+  }
+  function bindProfileUI() {
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-profile]');
+      if (b) openProfile();
+    });
+    const sheet = $('#profile');
+    const close = () => { profileThen = null; closeSheet(sheet); };
+    $('#profileClose').onclick = close;
+    sheet.onclick = (e) => { if (e.target === sheet) close(); };
+    sheet.onkeydown = (e) => { if (e.key === 'Escape') close(); };
+    $('#profileName').oninput = paintDraft;
+    $('#profileFile').onchange = async (e) => {
+      const f = e.target.files[0];
+      e.target.value = '';
+      if (!f) return;
+      try { profileDraft = await shrinkPhoto(f); paintDraft(); }
+      catch { toast('Couldn’t use that picture. Try another one.'); }
     };
-    $('#gateBtn').onclick = go;
-    gn.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-    setTimeout(() => gn.focus(), 300);
+    $('#profileRemove').onclick = () => { profileDraft = ''; paintDraft(); };
+    $('#profileForm').onsubmit = (e) => {
+      e.preventDefault();
+      const ni = $('#profileName');
+      const name = ni.value.trim().slice(0, 24);
+      if (!name) { ni.focus(); shake(ni); return; }
+      store.set('lumen:name', name);
+      try { profileDraft ? localStorage.setItem('lumen:avatar', profileDraft) : localStorage.removeItem('lumen:avatar'); } catch {}
+      renderProfile();
+      if (code && ws) { myName = name; send({ t: 'profile', name, avatar: profileDraft }); }
+      const then = profileThen;
+      profileThen = null;
+      closeSheet(sheet);
+      if (then) then();
+    };
+    renderProfile();
   }
 
   // ============================================================
@@ -181,7 +268,7 @@
     $('#landing').hidden = true;
     $('#room').hidden = false;
     $('#roomCode').textContent = code;
-    document.title = `lumen · ${code}`;
+    document.title = `WatchRoom · ${code}`;
     bindRoomUI();
     loadYouTubeApi();
     connect();
@@ -203,7 +290,7 @@
       reconnectDelay = 500;
       samples.length = 0;
       pingBurst(1);
-      send({ t: 'hello', room: code, name: myName, cid });
+      send({ t: 'hello', room: code, name: myName, avatar: profile.avatar(), cid });
       pingBurst(8);
     };
     sock.onmessage = (e) => {
@@ -236,6 +323,7 @@
       case 'welcome':
         me = m.you;
         members = m.members;
+        noteFaces();
         vidHistory = m.history || [];
         $('#messages').innerHTML = '';
         lastMsg = null;
@@ -737,8 +825,9 @@
     bindScrubber();
 
     // YouTube browser
-    $('#browseBtn').onclick = openBrowser;
-    $('#emptyBrowse').onclick = openBrowser;
+    $('#browseBtn').onclick = () => openBrowser();
+    $('#srcVideo').onclick = () => { setMode('video'); openBrowser('video'); };
+    $('#srcMusic').onclick = () => { setMode('music'); openBrowser('music'); };
     $('#brClose').onclick = closeBrowser;
     $('#browser').onclick = (e) => { if (e.target.id === 'browser') closeBrowser(); };
     $('#brInput').oninput = onBrowserInput;
@@ -782,15 +871,6 @@
     };
     $('#pickerForm').onsubmit = (e) => { e.preventDefault(); submitPicker(); };
     $('#pickerPlay').onclick = submitPicker;
-
-    $('#emptyForm').onsubmit = (e) => {
-      e.preventDefault();
-      const v = $('#emptyInput').value;
-      const id = parseVideoId(v);
-      if (!id) { shake($('#emptyForm')); toast('That doesn’t look like a YouTube link'); return; }
-      loadVideo(id, parseStart(v), v);
-      $('#emptyInput').value = '';
-    };
 
     // chat
     let lastTyping = 0;
@@ -900,20 +980,42 @@
     ['Lofi', 'lofi hip hop'],
     ['News', 'news today'],
   ];
-  let brQuery = '', brSeq = 0;
+  // YT Music side: the same search, with music shelves as the chips
+  const MUSIC_FEEDS = [
+    ['Top hits', 'top hits songs this week official audio'],
+    ['New releases', 'new songs official audio'],
+    ['Bollywood', 'bollywood hit songs official audio'],
+    ['Pop', 'pop hits official audio'],
+    ['Hip hop', 'hip hop hits official audio'],
+    ['Punjabi', 'punjabi hit songs official audio'],
+    ['Chill', 'chill songs playlist audio'],
+    ['Lofi', 'lofi hip hop'],
+    ['Workout', 'workout songs official audio'],
+    ['Romance', 'romantic songs official audio'],
+    ['Party', 'party songs official audio'],
+  ];
+  let brQuery = '', brSeq = 0, brKind = '';
 
-  function openBrowser() {
+  function openBrowser(kind) {
+    kind = kind || (isMusic() ? 'music' : 'video');
     const chips = $('#brChips');
-    if (!chips.children.length) {
-      FEEDS.forEach(([label, q], i) => {
+    const feeds = kind === 'music' ? MUSIC_FEEDS : FEEDS;
+    if (kind !== brKind) {
+      brKind = kind;
+      brQuery = '';
+      chips.innerHTML = '';
+      feeds.forEach(([label, q]) => {
         const b = document.createElement('button');
         b.className = 'chip'; b.type = 'button'; b.textContent = label;
         b.onclick = () => { $('#brInput').value = ''; runSearch(q, b); };
         chips.append(b);
       });
+      $('#brInput').value = '';
+      $('#brInput').placeholder = kind === 'music' ? 'Search songs, artists or paste a link' : 'Search YouTube or paste a link';
+      $('#browser .browser').setAttribute('aria-label', kind === 'music' ? 'Browse YT Music' : 'Browse YouTube');
     }
     openSheet($('#browser'));
-    if (!brQuery) runSearch(FEEDS[0][1], chips.children[0]);
+    if (!brQuery) runSearch(feeds[0][1], chips.children[0]);
   }
   function closeBrowser() { closeSheet($('#browser')); }
 
@@ -1149,6 +1251,13 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let discAnim = null, spinRate = 0, spinTarget = 0, spinRaf = 0, labelFor = null, musicBgFor = null;
 
+  function setMode(mode) {
+    if (!S || S.mode === mode || (mode === 'video' && !isMusic())) return;
+    S = { ...S, mode };
+    send({ t: 'mode', mode });
+    renderMode();
+  }
+
   function toggleMode() {
     if (!S) return;
     const mode = isMusic() ? 'video' : 'music';
@@ -1308,15 +1417,21 @@
     renderMusic();
   }
 
+  // photos of everyone seen in this room, so their chat messages keep a face after they leave
+  const faces = new Map();
+  function noteFaces() { members.forEach((m) => { const a = okAvatar(m.avatar); if (a) faces.set(m.id, a); else faces.delete(m.id); }); }
+
   function renderMembers() {
+    noteFaces();
     const av = $('#avatars');
     av.innerHTML = '';
     const shown = members.slice(0, 4);
     shown.forEach((m) => {
       const d = document.createElement('span');
       d.className = 'av';
-      d.style.background = m.color;
-      d.textContent = initials(m.name);
+      const a = okAvatar(m.avatar);
+      if (a) { d.style.background = `center / cover no-repeat url("${a}")`; d.classList.add('photo'); }
+      else { d.style.background = m.color; d.textContent = initials(m.name); }
       d.title = m.name + (m.id === me?.id ? ' (you)' : '');
       av.append(d);
     });
@@ -1356,6 +1471,14 @@
       if (!grouped) {
         const who = document.createElement('div');
         who.className = 'who';
+        if (!mine) {
+          const f = document.createElement('span');
+          f.className = 'c-av';
+          const a = faces.get(msg.uid);
+          if (a) f.style.backgroundImage = `url("${a}")`;
+          else { f.style.background = msg.color; f.textContent = initials(msg.name || '?'); }
+          who.append(f);
+        }
         const n = document.createElement('span');
         n.textContent = mine ? 'You' : msg.name;
         n.style.color = mine ? 'var(--fg-2)' : msg.color;
@@ -1452,6 +1575,7 @@
   // ============================================================
   // BOOT
   // ============================================================
+  bindProfileUI();
   const c = codeFromPath();
   if (c) showGate(c);
   else showLanding();
