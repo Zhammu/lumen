@@ -450,10 +450,18 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
   scrollbar-width: thin; scrollbar-color: #3f3f3f transparent;
 }
-.msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 85%; animation: msgIn 0.25s var(--ease) backwards; }
+.msg { display: flex; flex-direction: column; align-items: flex-start; max-width: 85%; transform-origin: 0 100%; }
 .msg.me { align-self: flex-end; align-items: flex-end; }
 .msg.first { margin-top: 10px; }
 @keyframes msgIn { from { opacity: 0; transform: translateY(6px); } }
+/* New chat messages glide up and settle from their own side (theirs from the left,
+   yours from the right). Only opacity + transform, so it runs on the GPU and costs
+   nothing; old messages loaded on join don't animate. */
+.msg.me { transform-origin: 100% 100%; }
+.msg.new { animation: chatIn 0.42s cubic-bezier(0.22, 1, 0.36, 1) backwards; }
+.sysmsg.new { animation: sysIn 0.4s ease-out backwards; }
+@keyframes chatIn { from { opacity: 0; transform: translateY(12px) scale(0.94); } }
+@keyframes sysIn { from { opacity: 0; } }
 .msg .who { font-size: 12px; font-weight: 500; margin: 0 4px 3px; display: flex; gap: 8px; align-items: baseline; }
 .msg .who time { color: var(--fg-3); font-weight: 400; font-size: 11px; }
 .msg .who .c-av {
@@ -476,7 +484,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .bubble .yt-card:hover { background: rgba(0, 0, 0, 0.45); }
 .msg.me .bubble .yt-card:hover { background: rgba(0, 0, 0, 0.14); }
 .bubble .yt-card img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; }
-.sysmsg { align-self: center; font-size: 12px; color: var(--fg-2); padding: 6px 12px; margin: 4px 0; text-align: center; animation: msgIn 0.25s var(--ease) backwards; }
+.sysmsg { align-self: center; font-size: 12px; color: var(--fg-2); padding: 6px 12px; margin: 4px 0; text-align: center; }
 .typing { height: 18px; font-size: 12px; color: var(--fg-2); padding: 0 16px; flex: none; }
 .typing .dots { display: inline-flex; gap: 3px; margin-right: 6px; }
 .typing .dots i { width: 4px; height: 4px; border-radius: 50%; background: var(--fg-2); animation: dot 1.2s infinite; }
@@ -781,4 +789,8 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .msg.new { animation: chatIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards !important; }
+  .sysmsg.new { animation: sysIn 0.3s ease-out backwards !important; }
 }

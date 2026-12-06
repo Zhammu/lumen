@@ -1459,7 +1459,7 @@
     const stick = bulk || nearBottom() || msg.uid === me?.id;
     if (msg.sys) {
       const d = document.createElement('div');
-      d.className = 'sysmsg';
+      d.className = bulk ? 'sysmsg' : 'sysmsg new';
       d.textContent = msg.text;
       box.append(d);
       lastMsg = null;
@@ -1467,7 +1467,7 @@
       const mine = msg.uid === me?.id;
       const grouped = lastMsg && lastMsg.uid === msg.uid && msg.ts - lastMsg.ts < 120000;
       const wrap = document.createElement('div');
-      wrap.className = 'msg' + (mine ? ' me' : '') + (grouped ? '' : ' first');
+      wrap.className = 'msg' + (mine ? ' me' : '') + (grouped ? '' : ' first') + (bulk ? '' : ' new');
       if (!grouped) {
         const who = document.createElement('div');
         who.className = 'who';
