@@ -3,31 +3,15 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#060608" />
+  <meta name="theme-color" content="#0f0f0f" />
   <title>lumen — watch together</title>
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='14' fill='%23fff'/%3E%3Cpath d='M13 10.5v11l9-5.5z' fill='%23060608'/%3E%3C/svg%3E" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='16' cy='16' r='15' fill='%23ff0033'/%3E%3Cpath d='M13 10.5v11l9-5.5z' fill='%23fff'/%3E%3C/svg%3E" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..700&family=Geist+Mono:wght@400;500&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&family=Roboto+Mono:wght@400;500&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <!-- ambient background -->
-  <div class="bg" aria-hidden="true">
-    <canvas class="bg-canvas" id="bgCanvas"></canvas>
-    <div class="ambient" id="ambient"></div>
-    <div class="blob b1"></div><div class="blob b2"></div><div class="blob b3"></div>
-    <div class="grain"></div>
-  </div>
-
-  <!-- liquid refraction filter (Chromium only, applied via .lg class) -->
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <filter id="liquid" x="0" y="0" width="100%" height="100%" color-interpolation-filters="sRGB">
-      <feTurbulence type="fractalNoise" baseFrequency="0.006 0.009" numOctaves="2" seed="7" result="n" />
-      <feGaussianBlur in="n" stdDeviation="2" result="nb" />
-      <feDisplacementMap in="SourceGraphic" in2="nb" scale="38" xChannelSelector="R" yChannelSelector="G" />
-    </filter>
-  </svg>
 
   <!-- ================= LANDING ================= -->
   <main id="landing" class="landing view" hidden>
@@ -39,7 +23,7 @@
       <h1 class="rise" style="--d:1">Watch <em>together.</em><br />In perfect sync.</h1>
       <p class="sub rise" style="--d:2">Drop a YouTube link, share a code, and every play, pause and seek lands on everyone's screen within milliseconds.</p>
 
-      <div class="card glass liquid rise" style="--d:3">
+      <div class="card rise" style="--d:3">
         <label class="field">
           <span>Your name</span>
           <input id="nameInput" maxlength="24" autocomplete="nickname" placeholder="What should we call you?" />
@@ -72,19 +56,19 @@
       <a class="brand small" href="/" aria-label="Home"><span class="logo-dot"></span><span class="wordmark">lumen</span></a>
 
       <div class="top-actions">
-        <button class="pill glass" id="codeChip" title="Copy room code">
+        <button class="pill" id="codeChip" title="Copy room code">
           <span class="pill-label">Room</span><span class="mono" id="roomCode">------</span>
         </button>
-        <button class="pill glass" id="linkBtn" title="Copy invite link">
+        <button class="pill" id="linkBtn" title="Copy invite link">
           <svg viewBox="0 0 24 24"><path d="M10 14a4 4 0 0 0 5.66 0l3-3a4 4 0 0 0-5.66-5.66l-1 1" /><path d="M14 10a4 4 0 0 0-5.66 0l-3 3a4 4 0 0 0 5.66 5.66l1-1" /></svg>
           <span class="hide-sm">Invite</span>
         </button>
-        <div class="avatars glass pill" id="avatars" title=""></div>
-        <button class="pill glass" id="browseBtn" title="Browse YouTube">
+        <div class="avatars pill" id="avatars" title=""></div>
+        <button class="pill" id="browseBtn" title="Browse YouTube">
           <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4" /><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke="none" /></svg>
           <span class="hide-sm">Browse</span>
         </button>
-        <button class="pill glass accent" id="videoBtn" title="Paste a link">
+        <button class="pill accent" id="videoBtn" title="Paste a link">
           <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
           <span class="hide-sm">Video</span>
         </button>
@@ -133,7 +117,7 @@
           <div class="empty-orb"><svg viewBox="0 0 24 24"><path d="M9 7.5v9l7.5-4.5z" /></svg></div>
           <h2>Nothing playing yet</h2>
           <p>Paste a YouTube link to start the party.</p>
-          <form class="empty-form glass" id="emptyForm" autocomplete="off">
+          <form class="empty-form" id="emptyForm" autocomplete="off">
             <input id="emptyInput" placeholder="youtube.com/watch?v=…" />
             <button class="btn primary" type="submit">Play</button>
           </form>
@@ -147,7 +131,7 @@
       </div>
 
       <!-- controls sit BELOW the video, never on top of it -->
-      <div class="controls glass" id="controls">
+      <div class="controls" id="controls">
         <div class="ctl-group">
           <button class="ctl" id="backBtn" aria-label="Back 10 seconds" title="Back 10s (←)">
             <svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.3-5.6" /><path d="M4 4v4h4" /><text x="12" y="15.2" text-anchor="middle">10</text></svg>
@@ -199,14 +183,14 @@
 
     <aside class="chat rise" style="--d:2">
       <div class="chat-head">
-        <span>Chat</span>
+        <span>Live chat</span>
         <span class="online"><i></i><b id="onlineCount">1</b> watching</span>
       </div>
       <div class="messages" id="messages"></div>
       <div class="chat-fx" id="chatFx" aria-hidden="true"></div>
       <div class="typing" id="typing"></div>
       <div class="react-bar" id="reactBar"></div>
-      <form class="composer glass" id="composer" autocomplete="off">
+      <form class="composer" id="composer" autocomplete="off">
         <input id="chatInput" maxlength="600" placeholder="Say something…" />
         <button class="send" type="submit" aria-label="Send">
           <svg viewBox="0 0 24 24"><path d="M4.5 12 3 4.5 21 12 3 19.5z" /><path d="M4.5 12H12" /></svg>
@@ -217,7 +201,7 @@
 
   <!-- ================= JOIN GATE (invite links) ================= -->
   <div class="scrim" id="gate" hidden>
-    <div class="sheet glass liquid pop">
+    <div class="sheet pop">
       <span class="eyebrow">You're invited</span>
       <h2>Room <span class="mono" id="gateCode"></span></h2>
       <p class="muted" id="gateInfo">Join to watch in sync.</p>
@@ -231,7 +215,7 @@
 
   <!-- ================= VIDEO PICKER ================= -->
   <div class="scrim" id="picker" hidden>
-    <div class="sheet glass liquid pop wide">
+    <div class="sheet pop wide">
       <button class="close" id="pickerClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       <span class="eyebrow">Change video</span>
       <h2>What are we watching?</h2>
@@ -255,7 +239,7 @@
 
   <!-- ================= YOUTUBE BROWSER (floating window) ================= -->
   <div class="scrim br-scrim" id="browser" hidden>
-    <div class="browser glass pop" role="dialog" aria-label="Browse YouTube">
+    <div class="browser pop" role="dialog" aria-label="Browse YouTube">
       <div class="br-head">
         <form class="br-search" id="brForm" autocomplete="off">
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
@@ -270,7 +254,7 @@
     </div>
   </div>
 
-  <div class="toast glass" id="toast"></div>
+  <div class="toast" id="toast"></div>
 
   <script src="/app.js"></script>
 </body>

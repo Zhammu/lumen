@@ -18,19 +18,6 @@
     set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
   };
 
-  // Chromium renders SVG filters inside backdrop-filter → real liquid refraction.
-  if (matchMedia('(pointer: fine)').matches && navigator.userAgentData?.brands?.some((b) => /Chromium|Google Chrome|Edge/i.test(b.brand))) {
-    document.documentElement.classList.add('lg');
-  }
-
-  // Pointer-tracked specular highlight on every glass surface.
-  document.addEventListener('pointermove', (e) => {
-    const g = e.target.closest?.('.glass');
-    if (!g) return;
-    const r = g.getBoundingClientRect();
-    g.style.setProperty('--mx', ((e.clientX - r.left) / r.width) * 100 + '%');
-    g.style.setProperty('--my', ((e.clientY - r.top) / r.height) * 100 + '%');
-  }, { passive: true });
 
   // ---------------- helpers ----------------
   function parseVideoId(input) {
@@ -191,7 +178,6 @@
     code = c; myName = name;
     if (location.pathname !== '/r/' + code) history_push('/r/' + code);
     document.body.classList.add('room-active');
-    paintRoomBg();
     $('#landing').hidden = true;
     $('#room').hidden = false;
     $('#roomCode').textContent = code;
@@ -321,13 +307,13 @@
     $('#frame').scrollTop = 0; // older browsers without overflow: clip
     $('#frame').classList.toggle('has-video', !!vid);
     $('#controls').classList.toggle('disabled', !vid);
-    const amb = $('#ambient');
+    // the player's soft "ambient" glow takes its color from the video's thumbnail
     if (vid) {
       const img = new Image();
-      img.onload = () => { amb.style.backgroundImage = `url(${img.src})`; amb.classList.add('on'); tintFrom(img); ambImg = img; paintRoomBg(); };
+      img.onload = () => tintFrom(img);
       img.crossOrigin = 'anonymous';
       img.src = thumb(vid, 'mqdefault');
-    } else { amb.classList.remove('on'); ambImg = null; paintRoomBg(); }
+    }
     fineRate = null;
     lastStartAt = now(); // the first load of a video is expected to buffer
     if (!vid) return;
@@ -340,48 +326,6 @@
     }
   }
 
-  // The room background (soft color glows + the video's thumbnail glow) is painted once
-  // into a small canvas that the browser stretches to full screen, which blurs it for
-  // free. The CSS version used live blur filters and blend modes, and those get
-  // recomputed for every video frame. Repainted only on resize and on a new video.
-  let ambImg = null, bgT;
-  function paintRoomBg() {
-    const c = $('#bgCanvas');
-    if (!c || !document.body.classList.contains('room-active')) return;
-    const W = Math.max(64, Math.round(innerWidth / 5)), H = Math.max(36, Math.round(innerHeight / 5));
-    c.width = W; c.height = H;
-    const x = c.getContext('2d');
-    if (!x) return;
-    x.fillStyle = '#060608'; x.fillRect(0, 0, W, H);
-    const vm = Math.max(W, H) / 100; // 1vmax in canvas pixels
-    if (ambImg) {
-      try {
-        const s = document.createElement('canvas'); s.width = 32; s.height = 18;
-        s.getContext('2d').drawImage(ambImg, 0, 0, 32, 18);
-        x.save();
-        if ('filter' in x) x.filter = `blur(${Math.round(vm * 4)}px) saturate(1.5)`;
-        x.globalAlpha = 0.6;
-        x.imageSmoothingEnabled = true;
-        const ow = W * 1.6, oh = H * 1.6;
-        x.drawImage(s, (W - ow) / 2, (H - oh) / 2, ow, oh);
-        x.restore();
-        x.fillStyle = 'rgba(6, 6, 8, 0.5)'; x.fillRect(0, 0, W, H); // dim like brightness(.42)
-      } catch {}
-    }
-    x.globalCompositeOperation = 'screen';
-    const glow = (cx, cy, r, rgb, a) => {
-      const g = x.createRadialGradient(cx, cy, 0, cx, cy, r);
-      g.addColorStop(0, `rgba(${rgb}, ${a})`);
-      g.addColorStop(0.45, `rgba(${rgb}, ${a * 0.55})`);
-      g.addColorStop(1, `rgba(${rgb}, 0)`);
-      x.fillStyle = g; x.fillRect(0, 0, W, H);
-    };
-    glow(12 * vm, 8 * vm, 34 * vm, '59, 42, 255', 0.24);
-    glow(W - 7 * vm, 33 * vm, 30 * vm, '255, 42, 135', 0.2);
-    if (innerWidth > 900 && !matchMedia('(pointer: coarse)').matches) glow(45 * vm, H + 2 * vm, 27 * vm, '0, 210, 255', 0.18);
-    x.globalCompositeOperation = 'source-over';
-  }
-  addEventListener('resize', () => { clearTimeout(bgT); bgT = setTimeout(paintRoomBg, 250); });
 
   // Pick a glow color from the thumbnail for the frame shadow.
   function tintFrom(img) {
