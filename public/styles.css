@@ -259,14 +259,17 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .src-btn { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px; border-radius: 16px; color: var(--fg); }
 .src-orb {
   width: clamp(64px, 16cqw, 104px); height: clamp(64px, 16cqw, 104px); border-radius: 50%; display: grid; place-items: center;
-  background: var(--red); transition: transform 0.2s var(--ease), box-shadow 0.2s;
+  background: var(--surface); border: 1px solid rgba(255, 255, 255, 0.12); transition: transform 0.2s var(--ease), background 0.2s, box-shadow 0.2s;
 }
-/* YouTube: red play button on white · YT Music: white ring on red */
-.src-orb.yt { background: #fff; }
-.src-orb.yt svg rect { fill: #ff0033; }
-.src-orb.yt svg path { fill: #fff; }
+/* black-and-white, like the rest of the dark theme: white marks on dark circles */
 .src-orb svg { width: 52%; height: 52%; stroke: none; }
+.src-orb.yt svg rect { fill: #fff; }
+.src-orb.yt svg path { fill: var(--surface); }
+.src-orb.ytm svg circle { stroke: #fff; }
+.src-orb.ytm svg path { fill: #fff; }
+.src-btn:hover .src-orb { background: #3f3f3f; }
 .src-btn:hover .src-orb { transform: scale(1.06); box-shadow: 0 0 0 6px var(--hover); }
+.src-btn:hover .src-orb.yt svg path { fill: #3f3f3f; }
 .src-btn:active .src-orb { transform: scale(0.96); }
 .src-label { font-size: 15px; font-weight: 500; }
 @container (max-width: 420px) {
