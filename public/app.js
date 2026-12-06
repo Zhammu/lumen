@@ -325,19 +325,23 @@
         members = m.members;
         noteFaces();
         vidHistory = m.history || [];
+        readyIds = m.ready || [];
         $('#messages').innerHTML = '';
         lastMsg = null;
         m.messages.forEach((x) => renderMsg(x, true));
         scrollChat(true);
         renderMembers();
         applyState(m.state, true);
+        // back after a dropped connection with the file still open: still ready
+        if (localFor(S)) send({ t: 'ready', videoId: S.videoId });
         break;
       case 'state': applyState(m.state); break;
       case 'meta':
         if (S && S.videoId === m.videoId) { S.title = m.title; S.author = m.author; renderNowPlaying(); }
         break;
       case 'history': vidHistory = m.history; renderHistory(); break;
-      case 'members': members = m.members; renderMembers(); break;
+      case 'members': members = m.members; renderMembers(); renderLocalGate(); break;
+      case 'ready': readyIds = m.ids || []; renderLocalGate(); break;
       case 'chat': renderMsg(m.msg); break;
       case 'react': spawnReaction(m.emoji, m.uid === me?.id ? 'you' : m.name); break;
       case 'typing': showTyping(m.name); break;
@@ -348,7 +352,11 @@
   // STATE + PLAYER
   // ============================================================
   const YS = { UNSTARTED: -1, ENDED: 0, PLAYING: 1, PAUSED: 2, BUFFERING: 3, CUED: 5 };
-  let player = null, playerReady = false, apiReady = false, loadedVid = null;
+  // `player` is whichever player shows the room's video: YouTube's (yt) or the page's own
+  // <video> (hv: local files and web videos). Both answer the same calls, so the sync loop
+  // below works the same for all of them.
+  let player = null, playerReady = false, loadedVid = null;
+  let yt = null, ytReady = false, apiReady = false;
   let fineRate = null; // null = unknown, true/false after probing
   let curRate = 1;
   let mutedNow = false, muteCheckT;
@@ -357,6 +365,7 @@
   let driftShown = 0;
   let wantPlaySince = 0, autoplayBlocked = false;
   let localAction = 0; // timestamp of our own last optimistic action
+  const kindOf = (st = S) => (st && st.kind) || 'yt';
 
   function expectedPos(st = S) {
     if (!st) return 0;
@@ -365,7 +374,8 @@
   }
 
   function applyState(st, initial) {
-    if (S && st.rev < S.rev) return;
+    // The welcome is always the server's truth: after a server restart the count starts again at 0.
+    if (S && !initial && st.rev < S.rev) return;
     const prevVid = S?.videoId;
     const prevAction = S?.rev;
     S = { ...st };
@@ -378,6 +388,7 @@
     scheduleStart();
     renderNowPlaying();
     renderMode();
+    renderLocalGate();
   }
 
   // Fire the sync loop exactly when a scheduled play/seek is due, not on the next 150ms tick.
@@ -391,29 +402,64 @@
 
   function onVideoChange() {
     const vid = S?.videoId;
+    const kind = kindOf();
     $('#empty').hidden = !!vid;
     $('#frame').scrollTop = 0; // older browsers without overflow: clip
     $('#frame').classList.toggle('has-video', !!vid);
+    $('#frame').dataset.kind = vid ? kind : '';
     $('#controls').classList.toggle('disabled', !vid);
-    // the player's soft "ambient" glow takes its color from the video's thumbnail
-    if (vid) {
-      const img = new Image();
-      img.onload = () => tintFrom(img);
-      img.crossOrigin = 'anonymous';
-      img.src = thumb(vid, 'mqdefault');
-    }
     fineRate = null;
     lastStartAt = now(); // the first load of a video is expected to buffer
-    if (!vid) return;
-    if (!player) createPlayer();
-    else if (playerReady && loadedVid !== vid) {
-      loadedVid = vid;
-      const start = expectedPos();
-      if (S.playing) player.loadVideoById({ videoId: vid, startSeconds: start });
-      else player.cueVideoById({ videoId: vid, startSeconds: start });
+    if (autoplayBlocked) setBlocked(false);
+    localErr = '';
+    adoptLocal();
+    tintFromCover();
+    if (!vid) { hv.unload(); return; }
+    if (kind === 'yt') {
+      hv.unload();
+      player = yt; playerReady = ytReady;
+      if (!yt) { loadedVid = null; createPlayer(); return; }
+      if (ytReady && loadedVid !== vid) {
+        loadedVid = vid;
+        const start = expectedPos();
+        if (S.playing) yt.loadVideoById({ videoId: vid, startSeconds: start });
+        else yt.cueVideoById({ videoId: vid, startSeconds: start });
+      }
+      applyVolume();
+      return;
     }
+    // a local file or a web video: YouTube stops (no sound, no data) and the page's player takes over
+    if (ytReady) { try { yt.stopVideo(); } catch {} }
+    player = hv; playerReady = true; fineRate = true;
+    const start = expectedPos() + (S.playing ? seekLead : 0);
+    if (kind === 'web') {
+      loadedVid = vid;
+      hv.load(S.media.type, S.media.src, vid, start);
+    } else {
+      const lf = localFor(S);
+      if (lf) { loadedVid = vid; hv.load('file', lf.url, vid, start); }
+      else { loadedVid = null; hv.unload(); }
+    }
+    applyVolume();
   }
 
+  // The picture used for the glow, the record label and the music background.
+  function coverUrl(hi) {
+    if (!S?.videoId) return '';
+    const k = kindOf();
+    if (k === 'yt') return thumb(S.videoId, hi ? 'maxresdefault' : 'mqdefault');
+    if (k === 'web') return S.media?.poster || '';
+    const lf = localFor(S);
+    return (lf && lf.cover) || '';
+  }
+  function tintFromCover() {
+    const src = coverUrl();
+    if (!src) { document.documentElement.style.removeProperty('--amb-rgb'); return; }
+    const img = new Image();
+    img.onload = () => tintFrom(img);
+    if (!src.startsWith('data:') && !src.startsWith('/')) img.crossOrigin = 'anonymous';
+    img.src = src;
+  }
 
   // Pick a glow color from the thumbnail for the frame shadow.
   function tintFrom(img) {
@@ -432,18 +478,28 @@
     } catch {}
   }
 
+  function applyVolume() {
+    if (!playerReady || !player) return;
+    try {
+      player.setVolume(+store.get('lumen:vol', 100));
+      mutedNow = store.get('lumen:muted', '0') === '1';
+      mutedNow ? player.mute() : player.unMute();
+    } catch {}
+    renderVolume();
+  }
+
   function loadYouTubeApi() {
     if (window.YT?.Player) { apiReady = true; return; }
-    window.onYouTubeIframeAPIReady = () => { apiReady = true; if (S?.videoId && !player) createPlayer(); };
+    window.onYouTubeIframeAPIReady = () => { apiReady = true; if (S?.videoId && kindOf() === 'yt' && !yt) createPlayer(); };
     const s = document.createElement('script');
     s.src = 'https://www.youtube.com/iframe_api';
     document.head.append(s);
   }
 
   function createPlayer() {
-    if (player || !apiReady || !S?.videoId) return;
+    if (yt || !apiReady || !S?.videoId || kindOf() !== 'yt') return;
     loadedVid = S.videoId;
-    player = new YT.Player('yt', {
+    yt = new YT.Player('yt', {
       videoId: S.videoId,
       host: 'https://www.youtube-nocookie.com',
       playerVars: {
@@ -452,31 +508,168 @@
       },
       events: {
         onReady: () => {
-          playerReady = true;
-          const v = +store.get('lumen:vol', 100);
-          player.setVolume(v);
-          mutedNow = store.get('lumen:muted', '0') === '1';
-          if (mutedNow) player.mute();
-          renderVolume();
+          ytReady = true;
+          if (kindOf() !== 'yt') { try { yt.stopVideo(); } catch {} return; }
+          player = yt; playerReady = true;
+          applyVolume();
           if (loadedVid !== S.videoId) onVideoChange();
         },
         onStateChange: (e) => {
+          if (player !== yt) return;
           if (e.data === YS.PLAYING) {
             if (autoplayBlocked) setBlocked(false);
             // the player's own mute flag is reliable once it has been playing a moment
             clearTimeout(muteCheckT);
             muteCheckT = setTimeout(() => {
-              try { const m = player.isMuted(); if (m !== mutedNow) { mutedNow = m; renderVolume(); } } catch {}
+              try { const m = yt.isMuted(); if (m !== mutedNow) { mutedNow = m; renderVolume(); } } catch {}
             }, 1200);
           }
           renderPlayBtn();
           updateSpin();
         },
-        onPlaybackRateChange: (e) => onRateEvent(e.data),
-        onError: () => toast('This video can’t be embedded — try another'),
+        onPlaybackRateChange: (e) => { if (player === yt) onRateEvent(e.data); },
+        onError: () => { if (player === yt) toast('This video can’t be embedded — try another'); },
       },
     });
   }
+
+  // ---------------- the page's own player (local files, web videos) ----------------
+  // Answers the same calls as YouTube's player. Web streams (HLS/DASH) play through hls.js /
+  // dash.js, loaded only when needed.
+  const scripts = {};
+  function loadScript(src) {
+    return scripts[src] || (scripts[src] = new Promise((ok, no) => {
+      const s = document.createElement('script');
+      s.src = src; s.onload = ok; s.onerror = () => { delete scripts[src]; no(new Error('load ' + src)); };
+      document.head.append(s);
+    }));
+  }
+  const hv = (() => {
+    const v = $('#hv');
+    let hls = null, dash = null, key = '', started = false, pendingSeek = null, errShown = '';
+    const mine = () => player === api;
+    v.addEventListener('ratechange', () => { if (mine()) onRateEvent(v.playbackRate); });
+    for (const ev of ['playing', 'pause', 'waiting', 'ended', 'canplay', 'seeked']) {
+      v.addEventListener(ev, () => {
+        if (!mine()) return;
+        if (ev === 'playing' && autoplayBlocked) setBlocked(false);
+        renderPlayBtn(); updateSpin();
+      });
+    }
+    v.addEventListener('loadedmetadata', () => {
+      if (pendingSeek != null) { try { v.currentTime = pendingSeek; } catch {} pendingSeek = null; }
+      if (mine()) { frameLoop(); renderMusic(); }
+    });
+    v.addEventListener('error', () => { if (mine() && key) fail(); });
+    function fail() {
+      if (errShown === key) return;
+      errShown = key;
+      toast(kindOf() === 'local' ? 'This browser can’t play that file.' : 'The video stopped loading. The site may have blocked it.');
+    }
+    function stopEngines() {
+      if (hls) { try { hls.destroy(); } catch {} hls = null; }
+      if (dash) { try { dash.reset(); } catch {} dash = null; }
+    }
+    const api = {
+      el: v,
+      // `start`: where the room is right now, so nobody plays from 0:00 and then jumps.
+      async load(type, src, id, start = 0) {
+        const k = id + '|' + src;
+        if (k === key) return;
+        key = k; started = false; pendingSeek = start > 0.5 ? start : null;
+        stopEngines();
+        v.removeAttribute('src'); v.load();
+        $('#frame').classList.toggle('audio-only', !!S?.media?.audio);
+        try {
+          if (type === 'hls' && (window.MediaSource || window.ManagedMediaSource)) {
+            await loadScript('/vendor/hls.min.js');
+            if (key !== k) return;
+            if (window.Hls && Hls.isSupported()) {
+              hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 40, backBufferLength: 30, startFragPrefetch: true, startLevel: isMusic() ? 0 : -1, startPosition: pendingSeek ?? -1 });
+              // hls.js starts loading where the room is; a live stream has no shared
+              // timeline, so it goes back to the live edge.
+              const at = pendingSeek;
+              pendingSeek = null;
+              if (at != null) hls.once(Hls.Events.LEVEL_LOADED, (e, d) => { if (hls && d.details?.live) { hls.stopLoad(); hls.startLoad(-1); } });
+              let recover = 0;
+              hls.on(Hls.Events.ERROR, (e, d) => {
+                if (!d.fatal) return;
+                if (d.type === Hls.ErrorTypes.NETWORK_ERROR && recover++ < 6) setTimeout(() => hls && hls.startLoad(), 800 * recover);
+                else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && recover++ < 6) hls.recoverMediaError();
+                else fail();
+              });
+              hls.loadSource(src);
+              hls.attachMedia(v);
+              api.music(isMusic());
+              return;
+            }
+          }
+          if (type === 'dash') {
+            await loadScript('/vendor/dash.min.js');
+            if (key !== k) return;
+            dash = dashjs.MediaPlayer().create();
+            dash.initialize(v, src, false);
+            dash.on('error', () => fail());
+            return;
+          }
+          v.src = src; // files, and HLS on Safari (built in)
+        } catch { fail(); }
+      },
+      unload() {
+        if (!key) return;
+        key = ''; started = false; pendingSeek = null;
+        stopEngines();
+        try { v.pause(); } catch {}
+        v.removeAttribute('src'); v.load();
+      },
+      // music mode: the tiny player only needs the smallest stream
+      // (a forced switch only once it plays: switching while it starts up stalls it)
+      music(on) {
+        if (!hls) return;
+        try {
+          hls.autoLevelCapping = on ? 0 : -1;
+          if (on && hls.levels?.length && hls.currentLevel > 0 && v.readyState >= 3) hls.nextLevel = 0;
+        } catch {}
+      },
+      isLive: () => !!(hls && hls.levels?.length && hls.levels[hls.currentLevel >= 0 ? hls.currentLevel : 0]?.details?.live) || v.duration === Infinity,
+      getPlayerState() {
+        if (!key) return YS.UNSTARTED;
+        if (v.ended) return YS.ENDED;
+        if (v.paused) return started ? YS.PAUSED : YS.CUED;
+        if (v.seeking || v.readyState < 3) return YS.BUFFERING;
+        return YS.PLAYING;
+      },
+      getCurrentTime: () => v.currentTime || 0,
+      getDuration: () => (isFinite(v.duration) ? v.duration : 0) || 0,
+      seekTo(t) {
+        if (v.readyState < 1) { pendingSeek = t; return; }
+        try { v.currentTime = t; } catch {}
+      },
+      playVideo() {
+        started = true;
+        const p = v.play();
+        if (p && p.catch) p.catch(() => {});
+      },
+      pauseVideo() { try { v.pause(); } catch {} },
+      setPlaybackRate(r) { try { v.playbackRate = r; } catch {} },
+      getPlaybackRate: () => v.playbackRate || 1,
+      getAvailablePlaybackRates: () => [0.75, 1, 1.25],
+      getVideoLoadedFraction() {
+        const d = api.getDuration();
+        if (!d) return 0;
+        const b = v.buffered, t = v.currentTime;
+        for (let i = 0; i < b.length; i++) if (b.start(i) <= t + 0.5 && b.end(i) >= t) return clamp(b.end(i) / d, 0, 1);
+        return t / d;
+      },
+      setVolume(n) { v.volume = clamp(n / 100, 0, 1); },
+      getVolume: () => Math.round(v.volume * 100),
+      mute() { v.muted = true; },
+      unMute() { v.muted = false; },
+      isMuted: () => v.muted,
+      getPlaybackQuality: () => (hls && hls.levels?.[hls.currentLevel] ? hls.levels[hls.currentLevel].height + 'p' : v.videoHeight ? v.videoHeight + 'p' : ''),
+    };
+    return api;
+  })();
 
   // Some videos accept arbitrary playback rates (smooth correction), others only 0.25 steps.
   // We don't test this up front (a test speed change is itself a hiccup): the first
@@ -553,6 +746,14 @@
     const scheduled = S.playing && serverNow() < S.at;
     const wantPlay = S.playing && !scheduled && !ended;
     const cur = playerTime();
+
+    // Live web streams have no shared timeline: everyone just plays the live edge together.
+    if (player.isLive && player.isLive()) {
+      updateVeil(!S.playing, 'Paused');
+      if (S.playing && !scheduled) { if (st !== YS.PLAYING && st !== YS.BUFFERING) player.playVideo(); }
+      else if (st === YS.PLAYING || st === YS.BUFFERING) player.pauseVideo();
+      return;
+    }
 
     if (!wantPlay) {
       wantPlaySince = 0; holdUntil = 0; bufferingSince = 0;
@@ -685,10 +886,14 @@
     if (solo) r = 1;
     else if (struggling && cushion < 10) r = 1;
     else if (curRate === 1) {
-      if (t - lastRateAt > RATE_GAP_MS) {
+      // A plain <video> changes speed without a hiccup, so local files and web videos
+      // can be held much closer than YouTube's player.
+      const smooth = player === hv;
+      const start = smooth ? (TOUCH ? 0.15 : 0.08) : RATE_START;
+      if (t - lastRateAt > (smooth ? 3000 : RATE_GAP_MS)) {
         const fine = fineRate !== false; // unknown → try a fine rate; it doubles as the test
-        if (med < -RATE_START) r = fine ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
-        else if (med > RATE_START) r = fine ? 0.95 : coarseRate ? 0.75 : 1;
+        if (med < -start) r = fine ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
+        else if (med > start) r = fine ? 0.95 : coarseRate ? 0.75 : 1;
       }
     } // (a running correction is stopped above, from the newest reading)
     if (r !== curRate) { stats.rateChanges++; lastRateAt = t; }
@@ -778,6 +983,168 @@
   }
 
   // ============================================================
+  // LOCAL FILES — everyone plays their own copy of the same file
+  // ============================================================
+  // Nothing is uploaded: each person picks the file on their own device. A copy counts as the
+  // same file when its length matches (within a second) and the first half of its name matches.
+  let localFile = null; // { key, url, name, duration, size, audio, cover }
+  let readyIds = [];
+  let localErr = '';
+  const newKey = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join('');
+  const localFor = (st) => (st && st.kind === 'local' && st.media && localFile && localFile.key === st.media.key ? localFile : null);
+  const baseName = (n) => String(n || '').replace(/\.[A-Za-z0-9]{1,5}$/, '').toLowerCase().replace(/[._\-\s]+/g, ' ').trim();
+  function sameName(mine, room) {
+    const A = baseName(mine), B = baseName(room);
+    const half = Math.ceil(B.length / 2);
+    return half > 0 && A.slice(0, half) === B.slice(0, half);
+  }
+  const sameFile = (name, dur, m) => sameName(name, m.name) && Math.abs(dur - m.duration) <= 1;
+  const fmtSize = (b) => (b >= 1e9 ? (b / 1e9).toFixed(2) + ' GB' : b >= 1e6 ? Math.round(b / 1e6) + ' MB' : Math.max(1, Math.round(b / 1e3)) + ' KB');
+
+  function chooseFile() {
+    const inp = $('#localFile');
+    inp.value = '';
+    return new Promise((done) => {
+      inp.onchange = () => done(inp.files[0] || null);
+      inp.oncancel = () => done(null);
+      inp.click();
+    });
+  }
+  // Can this browser play it, and how long is it?
+  async function readFile(file) {
+    const url = URL.createObjectURL(file);
+    const el = document.createElement('video');
+    el.preload = 'metadata'; el.muted = true; el.playsInline = true;
+    try {
+      await new Promise((ok, no) => {
+        el.onloadedmetadata = ok; el.onerror = no;
+        setTimeout(() => no(new Error('slow')), 20000);
+        el.src = url;
+      });
+      const duration = el.duration;
+      if (!isFinite(duration) || duration <= 0) throw new Error('no length');
+      const audio = !el.videoWidth || /^audio\//.test(file.type);
+      return { url, duration, audio, el };
+    } catch (e) {
+      URL.revokeObjectURL(url);
+      throw e;
+    }
+  }
+  // A still from the video for the glow and the record label (made on this device only).
+  function makeCover(lf, el) {
+    if (lf.audio) { el.removeAttribute('src'); el.load(); return; }
+    el.onseeked = () => {
+      try {
+        const w = 320, h = Math.round(320 * (el.videoHeight / el.videoWidth || 9 / 16));
+        const c = document.createElement('canvas'); c.width = w; c.height = h;
+        c.getContext('2d').drawImage(el, 0, 0, w, h);
+        lf.cover = c.toDataURL('image/jpeg', 0.8);
+        if (localFor(S) === lf) { tintFromCover(); labelFor = null; musicBgFor = null; renderMusic(); }
+      } catch {}
+      el.removeAttribute('src'); el.load();
+    };
+    try { el.currentTime = Math.min(el.duration * 0.1, 30); } catch {}
+  }
+  function useLocal(lf) {
+    if (localFile && localFile !== lf && localFile.url !== lf.url) {
+      const old = localFile.url;
+      setTimeout(() => URL.revokeObjectURL(old), 2000);
+    }
+    localFile = lf;
+  }
+
+  async function startLocal() {
+    const f = await chooseFile();
+    if (!f) return;
+    let info;
+    try { info = await readFile(f); }
+    catch { toast('This browser can’t play that file. MP4, WebM and MP3 work everywhere.'); return; }
+    const lf = { key: newKey(), url: info.url, name: f.name, duration: info.duration, size: f.size, audio: info.audio, cover: '' };
+    useLocal(lf);
+    makeCover(lf, info.el);
+    localErr = '';
+    send({ t: 'load', kind: 'local', key: lf.key, name: lf.name, duration: lf.duration, size: lf.size, audio: lf.audio });
+  }
+
+  async function pickMyCopy() {
+    const m = S?.media;
+    if (kindOf() !== 'local' || !m) return;
+    const f = await chooseFile();
+    if (!f) return;
+    let info;
+    try { info = await readFile(f); }
+    catch { localErr = 'This browser can’t play that file.'; renderLocalGate(); return; }
+    if (!sameFile(f.name, info.duration, m)) {
+      URL.revokeObjectURL(info.url);
+      const okName = sameName(f.name, m.name), okLen = Math.abs(info.duration - m.duration) <= 1;
+      localErr = !okName && !okLen ? `“${f.name}” (${fmt(info.duration)}) is a different file.`
+        : !okName ? `The name “${f.name}” doesn’t match.`
+        : `That file is ${fmt(info.duration)} long, the room’s is ${fmt(m.duration)}.`;
+      renderLocalGate();
+      return;
+    }
+    const lf = { key: m.key, url: info.url, name: f.name, duration: info.duration, size: f.size, audio: info.audio, cover: '' };
+    useLocal(lf);
+    makeCover(lf, info.el);
+    localErr = '';
+    send({ t: 'ready', videoId: S.videoId });
+    onVideoChange();
+    renderLocalGate();
+  }
+
+  // The same file came back (or was picked again by someone): use the copy this device already has.
+  function adoptLocal() {
+    const m = S?.media;
+    if (kindOf() !== 'local' || !m || !localFile || localFile.key === m.key) return;
+    if (!sameFile(localFile.name, localFile.duration, m)) return;
+    localFile.key = m.key;
+    send({ t: 'ready', videoId: S.videoId });
+  }
+
+  function renderLocalGate() {
+    const g = $('#localGate');
+    const m = S?.media;
+    if (kindOf() !== 'local' || !m || !S.videoId) { g.hidden = true; return; }
+    const have = !!localFor(S);
+    const others = members.filter((x) => !readyIds.includes(x.id));
+    const waiting = have && !S.playing && S.action === 'load' && others.length > 0;
+    g.hidden = have && !waiting;
+    if (g.hidden) return;
+    g.classList.toggle('waiting', waiting);
+    const pickedByMe = S.picker === myName;
+    $('#lgWho').textContent = waiting ? 'Waiting for everyone to choose their copy'
+      : pickedByMe ? 'Choose this file again to keep watching'
+      : `${S.picker || 'Someone'} is playing a file from their computer. Choose your copy:`;
+    $('#lgName').textContent = m.name;
+    $('#lgMeta').textContent = [fmt(m.duration), m.size ? fmtSize(m.size) : '', m.audio ? 'audio' : ''].filter(Boolean).join(' · ');
+    $('#lgPick').hidden = have;
+    $('#lgStart').hidden = !waiting;
+    $('#lgErr').textContent = localErr;
+    const nameOf = (x) => (x.id === me?.id ? 'you' : x.name);
+    const ready = members.filter((x) => readyIds.includes(x.id)).map(nameOf);
+    $('#lgReady').textContent = members.length > 1
+      ? [ready.length ? 'Ready: ' + ready.join(', ') : '', others.length ? 'Waiting for ' + others.map(nameOf).join(', ') : ''].filter(Boolean).join('  ·  ')
+      : '';
+  }
+
+  // ============================================================
+  // SOURCES — YouTube, YT Music, a local file, or any website
+  // ============================================================
+  let webOk = null;
+  function openSource(kind) {
+    if (!$('#picker').hidden) closeSheet($('#picker'));
+    if (kind === 'video') { setMode('video'); openBrowser('video'); }
+    else if (kind === 'music') { setMode('music'); openBrowser('music'); }
+    else if (kind === 'local') startLocal();
+    else if (kind === 'web') openWeb();
+  }
+  async function openWeb() {
+    if (webOk === null) { try { webOk = (await (await fetch('/api/web')).json()).available; } catch { webOk = false; } }
+    if (!webOk) { toast('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.'); return; }
+    WebWin.open();
+  }
+
+  // ============================================================
   // UI
   // ============================================================
   let bound = false;
@@ -826,8 +1193,25 @@
 
     // YouTube browser
     $('#browseBtn').onclick = () => openBrowser();
-    $('#srcVideo').onclick = () => { setMode('video'); openBrowser('video'); };
-    $('#srcMusic').onclick = () => { setMode('music'); openBrowser('music'); };
+    $('#srcVideo').onclick = () => openSource('video');
+    $('#srcMusic').onclick = () => openSource('music');
+    $('#srcLocal').onclick = () => openSource('local');
+    $('#srcWeb').onclick = () => openSource('web');
+    document.querySelectorAll('#picker [data-src]').forEach((b) => { b.onclick = () => openSource(b.dataset.src); });
+    $('#lgPick').onclick = pickMyCopy;
+    $('#lgStart').onclick = () => act('play', S?.pos || 0);
+    // the page's own player can be started by a tap on our "tap to start" overlay
+    $('#tapSync').onclick = () => {
+      if (player !== hv) return;
+      const p = hv.el.play();
+      wantPlaySince = now();
+      if (p && p.then) p.then(() => setBlocked(false)).catch(() => {});
+    };
+    WebWin.init({
+      room: () => code, cid: () => cid, toast,
+      onPick: (rid) => { send({ t: 'load', kind: 'web', rid }); toast('Playing for everyone'); },
+      onYouTube: (id, url) => { loadVideo(id, parseStart(url), url); toast('Playing for everyone'); },
+    });
     $('#brClose').onclick = closeBrowser;
     $('#browser').onclick = (e) => { if (e.target.id === 'browser') closeBrowser(); };
     $('#brInput').oninput = onBrowserInput;
@@ -897,6 +1281,7 @@
     // keyboard
     document.addEventListener('keydown', (e) => {
       if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (WebWin.isOpen()) return; // keys go to the web page
       if (!$('#picker').hidden) { if (e.key === 'Escape') closeSheet($('#picker')); return; }
       if (!$('#browser').hidden) { if (e.key === 'Escape') closeBrowser(); return; }
       if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) { toggleFs(); return; }
@@ -1187,7 +1572,8 @@
     else loopT = setTimeout(frameLoop, 250);
     if (!S || document.hidden) return;
     const ready = playerReady && loadedVid === S.videoId && S.videoId;
-    const dur = ready ? player.getDuration() || 0 : 0;
+    // Before this device has the file (or the stream), show the length the room knows.
+    const dur = (ready ? player.getDuration() || 0 : 0) || (S.videoId && S.media && S.media.duration) || 0;
     let t = dragging ? dragPos * dur : S.videoId ? expectedPos() : 0;
     if (dur) t = clamp(t, 0, dur);
     // Snap the bar to whole screen pixels: it only redraws when it visibly moves
@@ -1204,7 +1590,7 @@
     put('thumb', $('#scrubThumb'), 'left', p);
     put('buf', $('#scrubBuf'), 'width', px(ready ? player.getVideoLoadedFraction?.() || 0 : 0));
     put('cur', $('#curTime'), 'text', fmt(t));
-    put('dur', $('#durTime'), 'text', fmt(dur));
+    put('dur', $('#durTime'), 'text', ready && player.isLive && player.isLive() ? 'LIVE' : fmt(dur));
     updateArm();
   }
 
@@ -1277,7 +1663,8 @@
     if (on) renderMusic();
     updateArm();
     updateSpin();
-    if (on && modeShown === false) lightenPlayer();
+    hv.music(on);
+    if (on && modeShown === false && kindOf() === 'yt') lightenPlayer();
     modeShown = on;
   }
 
@@ -1289,7 +1676,7 @@
   function lightenPlayer() {
     clearTimeout(lightenT);
     lightenT = setTimeout(() => {
-      if (!isMusic() || !playerReady || !S?.videoId || loadedVid !== S.videoId || $('#frame').classList.contains('blocked')) return;
+      if (!isMusic() || !playerReady || player !== yt || !S?.videoId || loadedVid !== S.videoId || $('#frame').classList.contains('blocked')) return;
       const at = expectedPos();
       try {
         if (S.playing) { player.loadVideoById({ videoId: S.videoId, startSeconds: at + seekLead }); lastStartAt = now(); lastSeekAt = now(); }
@@ -1318,21 +1705,28 @@
     $('#trackArtist').textContent = info.artist;
     const n = members.length;
     $('#trackMeta').textContent = [S.picker ? `picked by ${S.picker === myName ? 'you' : S.picker}` : '', n > 1 ? `${n} listening` : ''].filter(Boolean).join(' · ');
+    const cover = coverUrl();
     if (labelFor !== vid) {
       labelFor = vid;
       const lab = $('#discLabel');
-      lab.style.backgroundImage = `url(${thumb(vid, 'mqdefault')})`;
+      lab.style.backgroundImage = cover ? `url("${cover}")` : '';
+      lab.classList.toggle('blank', !cover);
       // the sharp version when the video has one (a missing one comes back as a tiny placeholder)
-      const hi = new Image();
-      hi.onload = () => { if (labelFor === vid && hi.naturalWidth > 200) lab.style.backgroundImage = `url(${hi.src})`; };
-      hi.src = thumb(vid, 'maxresdefault');
+      if (kindOf() === 'yt') {
+        const hi = new Image();
+        hi.onload = () => { if (labelFor === vid && hi.naturalWidth > 200) lab.style.backgroundImage = `url(${hi.src})`; };
+        hi.src = coverUrl(true);
+      }
     }
     if (musicBgFor !== vid) {
       musicBgFor = vid;
-      const img = new Image();
-      img.crossOrigin = 'anonymous';
-      img.onload = () => { if (musicBgFor === vid) paintMusicBg(img); };
-      img.src = thumb(vid, 'mqdefault');
+      if (!cover) { musicImg = null; paintMusicBg(null); }
+      else {
+        const img = new Image();
+        if (!cover.startsWith('data:') && !cover.startsWith('/')) img.crossOrigin = 'anonymous';
+        img.onload = () => { if (musicBgFor === vid) paintMusicBg(img); };
+        img.src = cover;
+      }
     }
   }
 

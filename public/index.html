@@ -68,6 +68,8 @@
     <section class="stage rise" id="stage" style="--d:1">
       <div class="frame" id="frame">
         <div id="yt"></div>
+        <!-- local files and web videos play here (YouTube uses its own player above) -->
+        <video id="hv" playsinline preload="auto" disablepictureinpicture></video>
         <!-- music mode: a spinning record instead of the video -->
         <div class="music-view" id="musicView" aria-hidden="true">
           <canvas class="music-bg" id="musicBg"></canvas>
@@ -112,6 +114,28 @@
             <span class="src-orb ytm"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.6" fill="none" stroke="#fff" stroke-width="1.6" /><path d="M10.3 9.2v5.6l4.8-2.8z" fill="#fff" /></svg></span>
             <span class="src-label">YT Music</span>
           </button>
+          <button class="src-btn" id="srcLocal" type="button">
+            <span class="src-orb loc"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" fill="#fff" /><path d="M10.6 11v5l4.2-2.5z" fill="#272727" /></svg></span>
+            <span class="src-label">Local file</span>
+          </button>
+          <button class="src-btn" id="srcWeb" type="button">
+            <span class="src-orb webo"><svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="1.7"><circle cx="12" cy="12" r="8.5" /><path d="M3.5 12h17M12 3.5c2.6 2.4 3.9 5.2 3.9 8.5s-1.3 6.1-3.9 8.5c-2.6-2.4-3.9-5.2-3.9-8.5s1.3-6.1 3.9-8.5z" /></svg></span>
+            <span class="src-label">Web</span>
+          </button>
+        </div>
+
+        <!-- local file mode: everyone plays their own copy of the same file -->
+        <div class="local-gate" id="localGate" hidden>
+          <span class="lg-icon"><svg viewBox="0 0 24 24"><path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.2h7a2 2 0 0 1 2 2v7.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" /></svg></span>
+          <p class="lg-who" id="lgWho"></p>
+          <b class="lg-name" id="lgName"></b>
+          <span class="lg-meta" id="lgMeta"></span>
+          <div class="lg-actions">
+            <button class="btn primary" id="lgPick" type="button">Choose your copy</button>
+            <button class="btn" id="lgStart" type="button" hidden>Start anyway</button>
+          </div>
+          <p class="lg-err" id="lgErr"></p>
+          <p class="lg-ready" id="lgReady"></p>
         </div>
 
         <button class="tap-sync" id="tapSync" hidden>
@@ -228,6 +252,12 @@
       <button class="close" id="pickerClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
       <span class="eyebrow">Change video</span>
       <h2>What are we watching?</h2>
+      <div class="src-row">
+        <button class="chip" type="button" data-src="video">YouTube</button>
+        <button class="chip" type="button" data-src="music">YT Music</button>
+        <button class="chip" type="button" data-src="local">Local file</button>
+        <button class="chip" type="button" data-src="web">Web</button>
+      </div>
       <form class="url-form" id="pickerForm" autocomplete="off">
         <input id="pickerInput" placeholder="Paste a YouTube link or video ID" />
       </form>
@@ -263,8 +293,46 @@
     </div>
   </div>
 
-  <div class="toast" id="toast"></div>
+  <!-- ================= WEB (a real browser runs on the server; this window shows it) ================= -->
+  <div class="scrim br-scrim" id="webwin" hidden>
+    <div class="browser web-win pop" role="dialog" aria-label="Web">
+      <div class="br-head web-head">
+        <button class="wbtn" id="wBack" type="button" aria-label="Back" disabled><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+        <button class="wbtn hide-sm" id="wFwd" type="button" aria-label="Forward" disabled><svg viewBox="0 0 24 24"><path d="M9 5l7 7-7 7" /></svg></button>
+        <button class="wbtn" id="wReload" type="button" aria-label="Reload"><svg class="i-reload" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.05-4.95" /><path d="M19 4.5V8h-3.5" /></svg><svg class="i-stop" viewBox="0 0 24 24"><path d="M6.5 6.5l11 11M17.5 6.5l-11 11" /></svg></button>
+        <form class="br-search web-addr" id="wForm" autocomplete="off">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5" /><path d="M16 16l4 4" /></svg>
+          <input id="wAddr" type="text" inputmode="url" enterkeyhint="go" autocapitalize="off" spellcheck="false" placeholder="Search or type a website" />
+        </form>
+        <button class="wbtn show-touch" id="wKeys" type="button" aria-label="Keyboard"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="2.5" /><path d="M7 10h.01M10 10h.01M13 10h.01M16 10h.01M8 14h8" /></svg></button>
+        <button class="br-close" id="wClose" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      </div>
+      <div class="web-load" id="wLoad"></div>
+      <div class="web-body" id="wBody">
+        <canvas id="wScreen" tabindex="0" aria-label="Web page"></canvas>
+        <div class="web-home" id="wHome">
+          <p class="web-home-title">Open any website, play its video, and pick it for the room</p>
+          <div class="web-tiles" id="wTiles"></div>
+        </div>
+        <div class="web-msg" id="wMsg" hidden><span class="spinner"></span><span id="wMsgText">Opening the web browser…</span></div>
+        <textarea id="wKeyTrap" class="web-keytrap" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-hidden="true" tabindex="-1"></textarea>
+      </div>
+      <div class="web-found" id="wFound">
+        <button class="web-found-info" id="wFoundInfo" type="button">
+          <span class="wf-dot"></span>
+          <span class="wf-text"><b id="wFoundTitle">Looking for videos</b><small id="wFoundSub">Start the video on the page and it shows up here</small></span>
+          <svg class="wf-chev" viewBox="0 0 24 24"><path d="M6 15l6-6 6 6" /></svg>
+        </button>
+        <button class="btn primary" id="wPlay" type="button" hidden>Play for everyone</button>
+      </div>
+      <div class="web-list" id="wList" hidden></div>
+    </div>
+  </div>
 
+  <div class="toast" id="toast"></div>
+  <input type="file" id="localFile" accept="video/*,audio/*,.mkv,.m4v,.mov,.webm,.mp3,.m4a,.flac,.wav,.ogg,.opus" hidden />
+
+  <script src="/webwin.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

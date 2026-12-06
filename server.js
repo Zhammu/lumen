@@ -1,11 +1,15 @@
-// WatchRoom — YouTube watch party server
+// WatchRoom — watch party server
 // Serves the static app and runs the realtime room / sync / chat protocol over WebSockets.
+// Rooms play YouTube, a file each person has on their own computer, or a video found on any
+// website (web mode: web.js runs the browser, relay.js streams the video to everyone).
 
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
+const relay = require('./relay');
+const web = require('./web');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -58,7 +62,11 @@ function getRoom(code, create) {
       history: [],
       colorIdx: Math.floor(Math.random() * COLORS.length),
       emptySince: now(),
-      state: { videoId: null, title: '', author: '', mode: 'video', playing: false, pos: 0, at: now(), rev: 0, by: null, action: null },
+      // kind: 'yt' (videoId = YouTube id) | 'local' (everyone plays their own copy of a file) | 'web' (relay stream)
+      state: { videoId: null, kind: 'yt', media: null, title: '', author: '', mode: 'video', playing: false, pos: 0, at: now(), rev: 0, by: null, action: null },
+      ready: new Set(), // local files: who has a matching copy
+      autoMusic: false, // music mode came from an audio file, not from someone's choice
+      autoStart: false, // local files: start by itself once everyone has their copy
     };
     rooms.set(code, room);
   }
@@ -190,9 +198,25 @@ function json(res, code, body) {
   res.end(JSON.stringify(body));
 }
 
+const VENDOR = {
+  '/vendor/hls.min.js': path.join(__dirname, 'node_modules/hls.js/dist/hls.min.js'),
+  '/vendor/dash.min.js': path.join(__dirname, 'node_modules/dashjs/dist/modern/umd/dash.mediaplayer.min.js'),
+};
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
-  let p = decodeURIComponent(url.pathname);
+  // relay links are used as they are (they carry the site's own path)
+  if (url.pathname.startsWith('/m/')) return relay.handle(req, res, url.pathname, url.search);
+  let p;
+  try { p = decodeURIComponent(url.pathname); } catch { return json(res, 400, { error: 'bad path' }); }
+  if (VENDOR[p]) {
+    return fs.readFile(VENDOR[p], (err, data) => {
+      if (err) { res.writeHead(404); return res.end(); }
+      res.writeHead(200, { 'Content-Type': MIME['.js'], 'Cache-Control': 'public, max-age=86400' });
+      res.end(data);
+    });
+  }
+  if (p === '/api/web') return json(res, 200, { available: web.available() });
 
   if (p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size });
   if (p === '/api/new' && req.method === 'POST') {
@@ -231,7 +255,31 @@ const server = http.createServer(async (req, res) => {
 });
 
 // ---- WebSocket protocol ----
-const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 64 * 1024 }); // room for a small profile photo
+const wss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 }); // room for a small profile photo
+const webWss = new WebSocketServer({ noServer: true, maxPayload: 64 * 1024 });
+server.on('upgrade', (req, sock, head) => {
+  const u = new URL(req.url, 'http://local');
+  if (u.pathname === '/ws') return wss.handleUpgrade(req, sock, head, (ws) => wss.emit('connection', ws, req));
+  if (u.pathname === '/webws') {
+    // only people who are in a room get a web window
+    const room = rooms.get(String(u.searchParams.get('room') || '').toUpperCase());
+    const cid = String(u.searchParams.get('cid') || '');
+    return webWss.handleUpgrade(req, sock, head, (ws) => web.attach(ws, { cid, ok: !!room && room.members.has(cid) }));
+  }
+  sock.destroy();
+});
+
+// Local files: once everyone in the room has a matching copy, playback starts by itself.
+function checkReady(room) {
+  const st = room.state;
+  if (st.kind !== 'local' || !room.autoStart || st.playing) return;
+  for (const id of room.members.keys()) if (!room.ready.has(id)) return;
+  room.autoStart = false;
+  commitState(room, null, 'play', { playing: true, pos: st.pos, at: now() + LEAD_PLAY });
+  if (room.members.size > 1) sys(room, 'Everyone has the file. Playing!');
+}
+const readyList = (room) => [...room.ready].filter((id) => room.members.has(id));
+const stripExt = (n) => n.replace(/\.[A-Za-z0-9]{1,5}$/, '');
 
 wss.on('connection', (ws) => {
   ws.isAlive = true;
@@ -272,6 +320,8 @@ wss.on('connection', (ws) => {
       const rejoin = !!(prev || pending);
       me = { id, name, color, avatar: cleanAvatar(m.avatar), ws };
       room.members.set(me.id, me);
+      // A reloaded page no longer holds its local file: it says "ready" again if it does.
+      const wasReady = room.ready.delete(id);
       room.emptySince = 0;
       send(ws, {
         t: 'welcome',
@@ -281,8 +331,10 @@ wss.on('connection', (ws) => {
         members: memberList(room),
         messages: room.messages,
         history: room.history,
+        ready: readyList(room),
       });
       broadcast(room, { t: 'members', members: memberList(room) });
+      if (wasReady) broadcast(room, { t: 'ready', ids: readyList(room) });
       if (!rejoin) sys(room, `${me.name} joined`);
       return;
     }
@@ -294,6 +346,7 @@ wss.on('connection', (ws) => {
     switch (m.t) {
       case 'play': {
         if (!st.videoId) return;
+        room.autoStart = false;
         commitState(room, me, 'play', { playing: true, pos: num(m.pos, posAt(st, now())), at: now() + LEAD_PLAY });
         break;
       }
@@ -304,17 +357,60 @@ wss.on('connection', (ws) => {
       }
       case 'seek': {
         if (!st.videoId) return;
+        if (room.autoStart) { commitState(room, me, 'seek', { pos: num(m.pos, 0), at: now() }); break; }
         const pos = num(m.pos, posAt(st, now()));
         commitState(room, me, 'seek', { pos, at: st.playing ? now() + LEAD_SEEK : now() });
         break;
       }
       case 'load': {
+        // An audio file switches the room to music mode by itself; the next video switches it
+        // back. Music mode someone chose (the switch, a YouTube Music link) stays.
+        const modeFor = (audio) => {
+          if (audio) { if (st.mode !== 'music') room.autoMusic = true; return 'music'; }
+          const mode = room.autoMusic ? 'video' : st.mode || 'video';
+          room.autoMusic = false;
+          return mode;
+        };
+        if (m.kind === 'local') {
+          const key = String(m.key || '');
+          const name = String(m.name || '').trim().slice(0, 200);
+          const duration = +m.duration;
+          if (!/^[a-z0-9]{8,24}$/.test(key) || !name || !(duration > 0 && duration < 172800)) return;
+          const audio = m.audio === true;
+          room.ready = new Set([me.id]);
+          room.autoStart = true;
+          commitState(room, me, 'load', {
+            videoId: 'local:' + key, kind: 'local', media: { key, name, duration, size: num(m.size, 0), audio },
+            title: stripExt(name), author: 'Local file', picker: me.name, mode: modeFor(audio),
+            playing: false, pos: 0, at: now(),
+          });
+          broadcast(room, { t: 'ready', ids: readyList(room) });
+          sys(room, `${me.name} picked a file from their computer: “${name}”`);
+          checkReady(room);
+          break;
+        }
+        if (m.kind === 'web') {
+          const r = relay.get(String(m.rid || ''));
+          if (!r || r.owner !== me.id || !r.media) return;
+          const md = r.media;
+          room.autoStart = false;
+          commitState(room, me, 'load', {
+            videoId: 'web:' + r.rid, kind: 'web',
+            media: { type: md.type, src: md.src, poster: md.poster, host: md.host, page: md.page, duration: md.duration, audio: md.audio },
+            title: md.title || md.host || 'Web video', author: md.host || '', picker: me.name, mode: modeFor(!!md.audio),
+            playing: true, pos: 0, at: now() + LEAD_LOAD,
+          });
+          sys(room, `${me.name} started “${md.title || md.host || 'a web video'}”`);
+          break;
+        }
         const id = String(m.videoId || '');
         if (!VIDEO_RE.test(id)) return;
         const start = num(m.start, 0);
         // A YouTube Music link switches the room to music mode; other links keep the current mode.
-        const mode = m.music === true ? 'music' : st.mode || 'video';
-        commitState(room, me, 'load', { videoId: id, title: '', author: '', picker: me.name, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
+        let mode;
+        if (m.music === true) { mode = 'music'; room.autoMusic = false; } else mode = modeFor(false);
+        room.autoStart = false;
+        commitState(room, me, 'load', { videoId: id, kind: 'yt', media: null, title: '', author: '', picker: me.name, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
         const meta = await fetchMeta(id);
         if (room.state.videoId === id) {
           room.state.title = meta.title;
@@ -326,9 +422,18 @@ wss.on('connection', (ws) => {
         sys(room, `${me.name} started “${meta.title || id}”`);
         break;
       }
+      case 'ready': {
+        // this person picked a copy of the room's local file that matches
+        if (st.kind !== 'local' || m.videoId !== st.videoId) return;
+        room.ready.add(me.id);
+        broadcast(room, { t: 'ready', ids: readyList(room) });
+        checkReady(room);
+        break;
+      }
       case 'mode': {
         const mode = m.mode === 'music' ? 'music' : 'video';
         if (st.mode === mode) return;
+        room.autoMusic = false;
         commitState(room, me, 'mode', { mode });
         break;
       }
@@ -378,6 +483,7 @@ wss.on('connection', (ws) => {
     if (room.members.get(me.id) !== me) return; // replaced by a newer connection of the same client
     room.members.delete(me.id);
     broadcast(room, { t: 'members', members: memberList(room) });
+    if (room.state.kind === 'local') { broadcast(room, { t: 'ready', ids: readyList(room) }); checkReady(room); }
     // Only announce "left" if they don't come back shortly (e.g. a phone switching apps).
     const gone = me;
     const timer = setTimeout(() => {

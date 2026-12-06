@@ -224,6 +224,42 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   pointer-events: none;
 }
 
+/* the page's own player: local files and web videos */
+#hv {
+  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #000;
+  pointer-events: none; visibility: hidden;
+}
+.frame[data-kind="local"] #hv, .frame[data-kind="web"] #hv { visibility: visible; }
+.frame[data-kind="local"] #yt, .frame[data-kind="web"] #yt { visibility: hidden; }
+/* its "tap to start" is a normal button (YouTube's needs the tap inside YouTube's player) */
+.frame[data-kind="local"] .tap-sync, .frame[data-kind="web"] .tap-sync { pointer-events: auto; cursor: pointer; }
+
+/* local file: "choose your copy" */
+.local-gate {
+  position: absolute; inset: 0; z-index: 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px;
+  padding: 16px 20px; text-align: center; background: var(--bg-2);
+}
+.local-gate.waiting { background: rgba(15, 15, 15, 0.82); }
+.frame:has(> .local-gate:not([hidden])) .veil { visibility: hidden; }
+.stage.music-mode .local-gate.waiting { background: rgba(15, 15, 15, 0.95); } /* text behind text reads badly */
+.lg-icon { width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); margin-bottom: 6px; }
+.lg-icon svg { width: 24px; height: 24px; fill: #fff; stroke: none; }
+.lg-who { color: var(--fg-2); font-size: 14px; max-width: 460px; }
+.lg-name { font-size: clamp(15px, 2.2cqw, 19px); font-weight: 500; max-width: 92%; overflow-wrap: anywhere; }
+.lg-meta { color: var(--fg-3); font-size: 13px; font-family: var(--mono); }
+.lg-actions { display: flex; gap: 8px; margin-top: 10px; }
+.lg-actions .btn { height: 38px; padding: 0 18px; border-radius: 19px; }
+.lg-err { color: var(--bad); font-size: 13px; max-width: 460px; }
+.lg-err:empty, .lg-ready:empty { display: none; }
+.lg-ready { color: var(--fg-2); font-size: 12px; margin-top: 4px; }
+@container (max-width: 420px) {
+  .lg-icon { display: none; }
+  .lg-who { font-size: 12px; }
+  .local-gate { gap: 3px; padding: 10px 12px; }
+  .lg-actions { margin-top: 6px; }
+  .lg-actions .btn { height: 34px; }
+}
+
 .veil {
   position: absolute; inset: 0; z-index: 2; pointer-events: none;
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px;
@@ -271,10 +307,16 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .src-btn:hover .src-orb { transform: scale(1.06); box-shadow: 0 0 0 6px var(--hover); }
 .src-btn:hover .src-orb.yt svg path { fill: #3f3f3f; }
 .src-btn:active .src-orb { transform: scale(0.96); }
+.src-orb.webo svg { width: 50%; height: 50%; stroke: #fff; fill: none; }
 .src-label { font-size: 15px; font-weight: 500; }
-@container (max-width: 420px) {
-  .src-btn { gap: 8px; }
-  .src-label { font-size: 13px; }
+/* four sources: one row while there's room, two by two on small players */
+.empty { gap: clamp(16px, 4.5cqw, 48px); }
+.src-orb { width: clamp(54px, 12cqw, 96px); height: clamp(54px, 12cqw, 96px); }
+@container (max-width: 520px) {
+  .empty { display: grid; grid-template-columns: repeat(2, auto); align-content: center; justify-content: center; gap: 4px 36px; padding: 8px; }
+  .src-btn { gap: 4px; padding: 4px; }
+  .src-orb { width: 46px; height: 46px; }
+  .src-label { font-size: 12px; }
   .tap-orb { width: 48px; height: 48px; }
 }
 
@@ -645,6 +687,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
    stays inside the page (a fully hidden or off-screen player gets throttled by the
    browser and can stall the sound). The shrink waits for the record to fade in; going
    back to video restores it at once. */
+.stage.music-mode .frame #hv { inset: auto; top: 0; left: 0; width: 160px; height: 90px; transition: width 0s 0.7s, height 0s 0.7s; }
 .stage.music-mode .frame #yt, .stage.music-mode .frame iframe {
   top: 0; left: 0; width: 160px; height: 90px;
   transition: top 0s 0.7s, width 0s 0.7s, height 0s 0.7s;
@@ -688,6 +731,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   background: #272727 center / cover no-repeat;
   box-shadow: 0 0 0 0.3cqw rgba(0, 0, 0, 0.55), inset 0 0 0 0.25cqw rgba(255, 255, 255, 0.14), inset 0 0 3cqw rgba(0, 0, 0, 0.35);
 }
+.label.blank { background: radial-gradient(circle at 35% 30%, #3a3a3a, #1c1c1c 70%); }
 .label::after {
   content: ''; position: absolute; left: 50%; top: 50%; width: 12%; height: 12%; transform: translate(-50%, -50%);
   border-radius: 50%; background: #0a0a0a; box-shadow: 0 0 0 0.2cqw rgba(255, 255, 255, 0.25);
@@ -793,4 +837,91 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 @media (prefers-reduced-motion: reduce) {
   .msg.new { animation: chatIn 0.36s cubic-bezier(0.22, 1, 0.36, 1) backwards !important; }
   .sysmsg.new { animation: sysIn 0.3s ease-out backwards !important; }
+}
+
+/* ---------------- picker: where the video comes from ---------------- */
+.src-row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: -4px; }
+@media (max-width: 480px) {
+  /* all four on one row, sharing the width */
+  .src-row { gap: 6px; flex-wrap: nowrap; }
+  .src-row .chip { flex: 1 1 auto; padding: 0 6px; font-size: 13px; }
+}
+
+/* ============================================================
+   WEB WINDOW — a real browser on the server, shown live
+   ============================================================ */
+.web-win { background: var(--bg); }
+.web-head { gap: 6px; padding: 8px 10px; }
+.wbtn {
+  width: 38px; height: 38px; flex: none; border-radius: 50%; display: grid; place-items: center; transition: background 0.15s, opacity 0.15s;
+}
+.wbtn:hover:not(:disabled) { background: var(--hover); }
+.wbtn:disabled { opacity: 0.3; cursor: default; }
+.wbtn svg { width: 22px; height: 22px; stroke-width: 2; }
+.wbtn .i-stop { display: none; }
+#webwin.loading .wbtn .i-reload { display: none; }
+#webwin.loading .wbtn .i-stop { display: block; }
+.web-addr { max-width: none; margin: 0 4px; height: 38px; }
+.web-addr input { height: 36px; font-size: 14px; }
+.show-touch { display: none; }
+@media (pointer: coarse) { .show-touch { display: grid; } }
+.web-load { height: 2px; flex: none; position: relative; overflow: hidden; }
+#webwin.loading .web-load::after {
+  content: ''; position: absolute; top: 0; bottom: 0; width: 30%; background: var(--blue);
+  animation: webload 1.1s ease-in-out infinite;
+}
+@keyframes webload { from { left: -30%; } to { left: 100%; } }
+.web-body { position: relative; flex: 1; min-height: 0; background: #fff; overflow: hidden; }
+#wScreen { position: absolute; inset: 0; width: 100%; height: 100%; display: block; outline: none; touch-action: none; cursor: default; background: #fff; }
+.web-home {
+  position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 20px; padding: 20px;
+  background: var(--bg);
+}
+.web-home[hidden] { display: none; }
+.web-home-title { color: var(--fg-2); font-size: 15px; text-align: center; }
+.web-tiles { display: grid; grid-template-columns: repeat(3, 120px); gap: 12px; }
+.web-tile { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 14px 8px; border-radius: 12px; font-size: 13px; transition: background 0.15s; }
+.web-tile:hover { background: var(--hover); }
+.wt-icon { width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); font-weight: 700; font-size: 18px; }
+.web-msg {
+  position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; gap: 12px;
+  background: var(--bg); color: var(--fg-2); font-size: 14px; padding: 20px; text-align: center;
+}
+.web-msg[hidden] { display: none; }
+.web-msg .spinner { display: none; }
+.web-msg.busy .spinner { display: block; }
+.spinner { width: 20px; height: 20px; border-radius: 50%; border: 2px solid var(--surface); border-top-color: var(--fg); animation: spin 0.8s linear infinite; flex: none; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.web-keytrap { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; font-size: 16px; pointer-events: none; }
+
+/* found videos: a bar under the page */
+.web-found { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; min-height: 56px; }
+.web-found-info { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left; padding: 4px 8px; border-radius: 10px; transition: background 0.15s; }
+#webwin.has-find .web-found-info:hover { background: var(--hover); }
+.wf-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--fg-3); flex: none; }
+#webwin.has-find .wf-dot { background: #2ba640; box-shadow: 0 0 0 4px rgba(43, 166, 64, 0.2); }
+.wf-text { display: grid; min-width: 0; }
+.wf-text b { font-weight: 500; font-size: 14px; }
+.wf-text small { color: var(--fg-2); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-chev { width: 18px; height: 18px; flex: none; margin-left: auto; color: var(--fg-2); display: none; transition: transform 0.2s var(--ease); }
+#webwin.has-find .wf-chev { display: block; }
+#webwin.list-open .wf-chev { transform: rotate(180deg); }
+.web-found .btn { height: 38px; padding: 0 18px; border-radius: 19px; flex: none; }
+.web-found .btn:disabled { opacity: 0.6; }
+.web-list { max-height: min(40%, 300px); overflow-y: auto; border-top: 1px solid var(--line); padding: 6px; flex: none; }
+.wl-item { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; text-align: left; transition: background 0.15s; }
+.wl-item:hover { background: var(--hover); }
+.wl-item.dim { opacity: 0.55; }
+.wl-text { display: grid; min-width: 0; flex: 1; }
+.wl-text b { font-weight: 500; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wl-text small { color: var(--fg-2); font-size: 12px; }
+.wl-go { font-size: 13px; font-weight: 500; color: var(--blue); flex: none; }
+.wl-empty { color: var(--fg-2); font-size: 13px; padding: 12px; text-align: center; }
+@media (max-width: 600px) {
+  .web-win { inset: 8px; }
+  .web-head { padding: 6px; gap: 2px; }
+  .wbtn { width: 36px; height: 36px; }
+  .web-tiles { grid-template-columns: repeat(2, 120px); }
+  .web-found { gap: 6px; padding: 6px 6px max(6px, env(safe-area-inset-bottom)); }
+  .web-found .btn { padding: 0 14px; font-size: 13px; }
 }
