@@ -234,7 +234,9 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   /* shrink the width (not the height) so the frame always stays exactly 16:9 */
   width: min(100%, calc((100dvh - 200px) * 16 / 9));
   margin: 0 auto;
-  border-radius: 26px; overflow: hidden;
+  /* clip, not just hidden: a hidden box can still be scrolled (typing a link into the
+     empty state scrolled it), which shifted the video and the music view up */
+  border-radius: 26px; overflow: hidden; overflow: clip;
   background: #000;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 40px 120px -30px rgba(var(--amb-rgb, 107, 123, 255), 0.45), 0 30px 60px -30px rgba(0, 0, 0, 0.9);
   transition: box-shadow 1.2s var(--ease);
@@ -663,6 +665,111 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
   transition: transform 0.5s var(--spring), opacity 0.3s; background: rgba(30, 30, 38, 0.75);
 }
 .toast.show { transform: translate(-50%, 0) scale(1); opacity: 1; }
+
+/* ============================================================
+   MUSIC MODE — a spinning record instead of the video
+   Everything here is either painted once (background canvas, grooves, shadows)
+   or moved by the GPU alone (the disc's rotation, the tonearm): no filters, no
+   blur and nothing that re-paints while the record spins.
+   ============================================================ */
+.music-view {
+  position: absolute; inset: 0; z-index: 1; pointer-events: none; overflow: hidden;
+  background: #08080b;
+  opacity: 0; visibility: hidden; transition: opacity 0.7s var(--ease), visibility 0s linear 0.7s;
+}
+.stage.music-mode .music-view { opacity: 1; visibility: visible; transition: opacity 0.7s var(--ease), visibility 0s; }
+.stage.music-mode .veil { display: none; }
+.stage.music-mode .nowplaying { display: none; }
+.music-bg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.music-view::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, rgba(6, 6, 9, 0.1), rgba(6, 6, 9, 0.55) 70%), radial-gradient(120% 100% at 30% 50%, transparent 40%, rgba(0, 0, 0, 0.45));
+}
+.music-inner { position: absolute; inset: 0; z-index: 1; display: flex; align-items: center; gap: 6cqw; padding: 0 7cqw 0 8cqw; }
+
+.deck {
+  position: relative; flex: none; width: 40cqw; aspect-ratio: 1;
+  opacity: 0; transform: translateX(-5cqw) scale(0.92);
+  transition: transform 1s var(--spring), opacity 0.6s var(--ease);
+}
+.stage.music-mode .deck { opacity: 1; transform: none; transition-delay: 0.08s; }
+.platter {
+  position: absolute; inset: 0; border-radius: 50%; background: #050507;
+  box-shadow:
+    0 2.6cqw 5cqw -1.4cqw rgba(0, 0, 0, 0.9),
+    0 0 0 0.35cqw rgba(255, 255, 255, 0.05),
+    0 0 10cqw -1cqw rgba(var(--amb-rgb, 107, 123, 255), 0.5);
+}
+.disc {
+  position: absolute; inset: 1.4%; border-radius: 50%; will-change: transform;
+  background:
+    radial-gradient(circle closest-side, transparent 0 44%, rgba(255, 255, 255, 0.07) 44.6% 45.4%, transparent 46% 64.5%,
+      rgba(255, 255, 255, 0.05) 65% 65.7%, transparent 66.3% 83%, rgba(255, 255, 255, 0.045) 83.5% 84.2%, transparent 84.8% 95.5%,
+      rgba(255, 255, 255, 0.06) 96% 100%),
+    repeating-radial-gradient(circle, #0f0f12 0 1px, #19191e 1.6px 2.7px);
+}
+.label {
+  position: absolute; inset: 31%; border-radius: 50%;
+  background: #26262c center / cover no-repeat;
+  box-shadow: 0 0 0 0.3cqw rgba(0, 0, 0, 0.55), inset 0 0 0 0.25cqw rgba(255, 255, 255, 0.14), inset 0 0 3cqw rgba(0, 0, 0, 0.35);
+}
+.label::after {
+  content: ''; position: absolute; left: 50%; top: 50%; width: 12%; height: 12%; transform: translate(-50%, -50%);
+  border-radius: 50%; background: #0a0a0d; box-shadow: 0 0 0 0.2cqw rgba(255, 255, 255, 0.25);
+}
+/* the light reflection stays put while the record turns under it */
+.disc-sheen {
+  position: absolute; inset: 1.4%; border-radius: 50%; pointer-events: none;
+  background: conic-gradient(from 205deg, transparent 0deg, rgba(255, 255, 255, 0.1) 22deg, transparent 52deg 180deg, rgba(255, 255, 255, 0.07) 204deg, transparent 236deg);
+}
+.spindle {
+  position: absolute; left: 50%; top: 50%; width: 3.2%; height: 3.2%; transform: translate(-50%, -50%); border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, #fff, #b4b4bd 45%, #4d4d55);
+  box-shadow: 0 0.2cqw 0.5cqw rgba(0, 0, 0, 0.6);
+}
+.tonearm {
+  position: absolute; inset: 0; transform-origin: 104% 6%; will-change: transform;
+  transition: transform 1.2s var(--ease);
+}
+.tonearm svg { width: 100%; height: 100%; overflow: visible; stroke: none; fill: none; }
+.ta-shadow { fill: none; stroke: rgba(0, 0, 0, 0.5); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+.ta-rod { fill: none; stroke: #dcdce4; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+.ta-head { fill: #eeeef3; }
+.ta-base { fill: #232329; stroke: rgba(255, 255, 255, 0.2); stroke-width: 0.6; }
+.ta-cap { fill: #c4c4cc; }
+.ta-weight { fill: #3b3b44; }
+
+.track {
+  min-width: 0; display: flex; flex-direction: column; gap: 0.8cqw;
+  opacity: 0; transform: translateX(4cqw);
+  transition: transform 1s var(--spring), opacity 0.6s var(--ease);
+}
+.stage.music-mode .track { opacity: 1; transform: none; transition-delay: 0.18s; }
+.track-state {
+  display: flex; align-items: center; gap: 0.7em;
+  font-size: max(9.5px, 1.3cqw); font-weight: 600; letter-spacing: 0.16em; text-transform: uppercase; color: rgba(255, 255, 255, 0.55);
+}
+.track-state::before {
+  content: ''; width: 0.62em; height: 0.62em; border-radius: 50%; flex: none;
+  background: var(--fg-3); transition: background 0.4s, box-shadow 0.4s;
+}
+.stage.spinning .track-state::before { background: var(--ok); box-shadow: 0 0 10px var(--ok); }
+.track-title {
+  font-size: clamp(16px, 4.3cqw, 56px); font-weight: 600; letter-spacing: -0.035em; line-height: 1.05;
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; text-wrap: balance;
+}
+.track-artist { font-size: clamp(13px, 2.2cqw, 28px); font-weight: 500; color: rgba(255, 255, 255, 0.74); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.track-artist:empty, .track-meta:empty { display: none; }
+.track-meta { font-size: clamp(11px, 1.45cqw, 17px); color: rgba(255, 255, 255, 0.42); margin-top: 0.4cqw; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@container (max-width: 560px) {
+  .music-inner { gap: 5cqw; padding: 0 5cqw 0 6cqw; }
+  .deck { width: 44cqw; }
+  .track { gap: 1.2cqw; }
+  .track-title { font-size: 15px; -webkit-line-clamp: 2; }
+  .track-artist { font-size: 12.5px; }
+  .track-meta { font-size: 11px; }
+}
+.ctl[aria-pressed='true'] { background: rgba(255, 255, 255, 0.16); }
 
 /* ============================================================
    RESPONSIVE — stacks like the sketch on narrow screens

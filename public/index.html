@@ -94,6 +94,35 @@
     <section class="stage rise" id="stage" style="--d:1">
       <div class="frame" id="frame">
         <div id="yt"></div>
+        <!-- music mode: a spinning record instead of the video -->
+        <div class="music-view" id="musicView" aria-hidden="true">
+          <canvas class="music-bg" id="musicBg"></canvas>
+          <div class="music-inner">
+            <div class="deck">
+              <div class="platter">
+                <div class="disc" id="disc"><div class="label" id="discLabel"></div></div>
+                <div class="disc-sheen"></div>
+                <div class="spindle"></div>
+              </div>
+              <div class="tonearm" id="tonearm">
+                <svg viewBox="0 0 100 100" aria-hidden="true">
+                  <rect class="ta-weight" x="99" y="-9" width="10" height="8" rx="2" />
+                  <path class="ta-shadow" d="M104 6 L104 64 L98.5 75" transform="translate(1.6 2.4)" />
+                  <path class="ta-rod" d="M104 6 L104 64 L98.5 75" />
+                  <rect class="ta-head" x="94" y="73" width="8" height="11" rx="1.6" transform="rotate(28 98 78)" />
+                  <circle class="ta-base" cx="104" cy="6" r="6.5" />
+                  <circle class="ta-cap" cx="104" cy="6" r="3" />
+                </svg>
+              </div>
+            </div>
+            <div class="track">
+              <span class="track-state" id="trackState">Now playing</span>
+              <h3 class="track-title" id="trackTitle"></h3>
+              <p class="track-artist" id="trackArtist"></p>
+              <p class="track-meta" id="trackMeta"></p>
+            </div>
+          </div>
+        </div>
         <div class="veil" id="veil" aria-hidden="true">
           <span class="veil-orb"><svg viewBox="0 0 24 24"><path d="M9 7.5v9l7.5-4.5z" /></svg></span>
           <span class="veil-text" id="veilText">Paused</span>
@@ -150,6 +179,9 @@
             </button>
             <input type="range" id="volRange" min="0" max="100" value="100" aria-label="Volume" />
           </div>
+          <button class="ctl" id="modeBtn" aria-label="Music mode" aria-pressed="false" title="Music mode">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.5" /><circle cx="12" cy="12" r="2.6" /><path d="M12 6.2a5.8 5.8 0 0 1 5.8 5.8" /></svg>
+          </button>
           <button class="ctl" id="fsBtn" aria-label="Fullscreen" title="Fullscreen (F)">
             <svg viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" /></svg>
           </button>

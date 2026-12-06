@@ -58,7 +58,7 @@ function getRoom(code, create) {
       history: [],
       colorIdx: Math.floor(Math.random() * COLORS.length),
       emptySince: now(),
-      state: { videoId: null, title: '', author: '', playing: false, pos: 0, at: now(), rev: 0, by: null, action: null },
+      state: { videoId: null, title: '', author: '', mode: 'video', playing: false, pos: 0, at: now(), rev: 0, by: null, action: null },
     };
     rooms.set(code, room);
   }
@@ -308,7 +308,9 @@ wss.on('connection', (ws) => {
         const id = String(m.videoId || '');
         if (!VIDEO_RE.test(id)) return;
         const start = num(m.start, 0);
-        commitState(room, me, 'load', { videoId: id, title: '', author: '', picker: me.name, playing: true, pos: start, at: now() + LEAD_LOAD });
+        // A YouTube Music link switches the room to music mode; other links keep the current mode.
+        const mode = m.music === true ? 'music' : st.mode || 'video';
+        commitState(room, me, 'load', { videoId: id, title: '', author: '', picker: me.name, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
         const meta = await fetchMeta(id);
         if (room.state.videoId === id) {
           room.state.title = meta.title;
@@ -318,6 +320,12 @@ wss.on('connection', (ws) => {
         room.history = [{ videoId: id, title: meta.title, author: meta.author }, ...room.history.filter((h) => h.videoId !== id)].slice(0, 12);
         broadcast(room, { t: 'history', history: room.history });
         sys(room, `${me.name} started “${meta.title || id}”`);
+        break;
+      }
+      case 'mode': {
+        const mode = m.mode === 'music' ? 'music' : 'video';
+        if (st.mode === mode) return;
+        commitState(room, me, 'mode', { mode });
         break;
       }
       case 'chat': {

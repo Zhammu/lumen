@@ -297,12 +297,13 @@
     S = { ...st };
     if (S.videoId !== prevVid || initial) onVideoChange();
     if (!initial && prevAction !== S.rev && S.by && S.by !== myName && S.action && S.action !== 'load') {
-      const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos) }[S.action];
+      const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos), mode: S.mode === 'music' ? 'switched to music mode' : 'switched to video mode' }[S.action];
       if (label) toast(`${S.by} ${label}`);
     }
     driftWin.length = 0; badCount = 0; holdUntil = 0;
     scheduleStart();
     renderNowPlaying();
+    renderMode();
   }
 
   // Fire the sync loop exactly when a scheduled play/seek is due, not on the next 150ms tick.
@@ -317,6 +318,7 @@
   function onVideoChange() {
     const vid = S?.videoId;
     $('#empty').hidden = !!vid;
+    $('#frame').scrollTop = 0; // older browsers without overflow: clip
     $('#frame').classList.toggle('has-video', !!vid);
     $('#controls').classList.toggle('disabled', !vid);
     const amb = $('#ambient');
@@ -436,6 +438,7 @@
             }, 1200);
           }
           renderPlayBtn();
+          updateSpin();
         },
         onPlaybackRateChange: (e) => onRateEvent(e.data),
         onError: () => toast('This video can’t be embedded — try another'),
@@ -504,6 +507,8 @@
     v.classList.toggle('on', show);
     const vt = $('#veilText');
     if (label != null && vt.textContent !== label) vt.textContent = label;
+    const ts = $('#trackState'), st = show ? vt.textContent : 'Now playing';
+    if (ts.textContent !== st) ts.textContent = st;
   }
 
   function syncTick() {
@@ -734,8 +739,9 @@
     else act('play', dur && currentPos() >= dur - 0.5 ? 0 : currentPos());
   }
   function nudge(sec) { if (S?.videoId) act('seek', currentPos() + sec); }
-  function loadVideo(id, start = 0) {
-    send({ t: 'load', videoId: id, start });
+  // `src` is the link as typed: a music.youtube.com link switches the room to music mode.
+  function loadVideo(id, start = 0, src = '') {
+    send({ t: 'load', videoId: id, start, music: /music\.youtube\.com/i.test(src) });
   }
 
   // ============================================================
@@ -754,6 +760,7 @@
     $('#backBtn').onclick = () => nudge(-10);
     $('#fwdBtn').onclick = () => nudge(10);
     $('#fsBtn').onclick = toggleFs;
+    $('#modeBtn').onclick = toggleMode;
     // When the browser blocks playback, the tap has to land inside YouTube's own player
     // (a tap on our page can't unlock it). The overlay lets taps through to the player;
     // the page loses focus to it at that moment, so we nudge play from here too.
@@ -796,7 +803,7 @@
       clearTimeout(brTimer);
       const v = $('#brInput').value;
       const id = parseVideoId(v);
-      if (id) playFromBrowser(id, parseStart(v));
+      if (id) playFromBrowser(id, parseStart(v), v);
       else { runSearch(v); $('#brInput').blur(); }
     };
 
@@ -804,8 +811,9 @@
     $('#videoBtn').onclick = openPicker;
     $('#pickerClose').onclick = () => closeSheet($('#picker'));
     $('#picker').onclick = (e) => { if (e.target.id === 'picker') closeSheet($('#picker')); };
-    let previewId = null, previewStart = 0;
+    let previewId = null, previewStart = 0, previewSrc = '';
     $('#pickerInput').oninput = (e) => {
+      previewSrc = e.target.value;
       const id = parseVideoId(e.target.value);
       previewStart = parseStart(e.target.value);
       $('#pickerPlay').disabled = !id;
@@ -824,7 +832,7 @@
     };
     const submitPicker = () => {
       if (!previewId) return;
-      loadVideo(previewId, previewStart);
+      loadVideo(previewId, previewStart, previewSrc);
       closeSheet($('#picker'));
     };
     $('#pickerForm').onsubmit = (e) => { e.preventDefault(); submitPicker(); };
@@ -835,7 +843,7 @@
       const v = $('#emptyInput').value;
       const id = parseVideoId(v);
       if (!id) { shake($('#emptyForm')); toast('That doesn’t look like a YouTube link'); return; }
-      loadVideo(id, parseStart(v));
+      loadVideo(id, parseStart(v), v);
       $('#emptyInput').value = '';
     };
 
@@ -1019,8 +1027,8 @@
     });
   }
 
-  function playFromBrowser(id, start = 0) {
-    loadVideo(id, start);
+  function playFromBrowser(id, start = 0, src = '') {
+    loadVideo(id, start, src);
     closeBrowser();
     toast('Playing for everyone');
   }
@@ -1150,6 +1158,7 @@
     put('buf', $('#scrubBuf'), 'width', px(ready ? player.getVideoLoadedFraction?.() || 0 : 0));
     put('cur', $('#curTime'), 'text', fmt(t));
     put('dur', $('#durTime'), 'text', fmt(dur));
+    updateArm();
   }
 
   function renderPlayBtn() {
@@ -1159,6 +1168,8 @@
     b.setAttribute('aria-label', on ? 'Pause' : 'Play');
     if (on !== lastPlayingShown) { lastPlayingShown = on; if (isFs()) showControls(); } // bar returns when someone pauses/plays
     $('.np-eq')?.classList.toggle('on', on);
+    updateArm();
+    updateSpin();
   }
   function setMuted(m) {
     mutedNow = m;
@@ -1184,6 +1195,143 @@
     store.set('lumen:muted', muted ? '1' : '0');
   }
 
+  // ---------------- music mode ----------------
+  // The room can show a spinning record instead of the video. The record turns with a
+  // GPU-only rotation that eases up to speed on play and coasts down on pause.
+  const isMusic = () => S?.mode === 'music';
+  // "Reduce motion" (often on in Windows) still gets a record that turns, just slowly:
+  // the turning record is the whole point of this mode.
+  const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let discAnim = null, spinRate = 0, spinTarget = 0, spinRaf = 0, labelFor = null, musicBgFor = null;
+
+  function toggleMode() {
+    if (!S) return;
+    const mode = isMusic() ? 'video' : 'music';
+    S = { ...S, mode };
+    send({ t: 'mode', mode });
+    renderMode();
+  }
+
+  function renderMode() {
+    const on = isMusic();
+    const stage = $('#stage');
+    stage.classList.toggle('music-mode', on);
+    const b = $('#modeBtn');
+    b.setAttribute('aria-pressed', on ? 'true' : 'false');
+    b.title = on ? 'Back to video' : 'Music mode';
+    b.setAttribute('aria-label', b.title);
+    if (on) renderMusic();
+    updateArm();
+    updateSpin();
+  }
+
+  // "Artist - Song (Official Video)" → { title: "Song", artist: "Artist" }
+  function trackInfo(title, author) {
+    let t = String(title || '')
+      .replace(/\s*[(\[][^)\]]*\b(official|lyrics?|audio|video|visuali[sz]er|mv|hd|4k|hq)\b[^)\]]*[)\]]/gi, '')
+      .replace(/\s*\|.*$/, '').trim();
+    let a = String(author || '').replace(/\s*-\s*topic$/i, '').replace(/\s*vevo$/i, '').trim();
+    const m = t.match(/^(.+?)\s+[-–—]\s+(.+)$/);
+    if (m) { a = m[1].trim(); t = m[2].trim(); }
+    return { title: t || title || '', artist: a };
+  }
+
+  function renderMusic() {
+    if (!isMusic() || !S?.videoId) return;
+    const vid = S.videoId;
+    const info = trackInfo(S.title, S.author);
+    $('#trackTitle').textContent = info.title || 'Loading…';
+    $('#trackArtist').textContent = info.artist;
+    const n = members.length;
+    $('#trackMeta').textContent = [S.picker ? `picked by ${S.picker === myName ? 'you' : S.picker}` : '', n > 1 ? `${n} listening` : ''].filter(Boolean).join(' · ');
+    if (labelFor !== vid) {
+      labelFor = vid;
+      const lab = $('#discLabel');
+      lab.style.backgroundImage = `url(${thumb(vid, 'mqdefault')})`;
+      // the sharp version when the video has one (a missing one comes back as a tiny placeholder)
+      const hi = new Image();
+      hi.onload = () => { if (labelFor === vid && hi.naturalWidth > 200) lab.style.backgroundImage = `url(${hi.src})`; };
+      hi.src = thumb(vid, 'maxresdefault');
+    }
+    if (musicBgFor !== vid) {
+      musicBgFor = vid;
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => { if (musicBgFor === vid) paintMusicBg(img); };
+      img.src = thumb(vid, 'mqdefault');
+    }
+  }
+
+  // Blurred cover art behind the record, painted once into a tiny canvas that the
+  // browser stretches (free blur) — no live CSS filter.
+  let musicImg = null;
+  function paintMusicBg(img) {
+    if (img) musicImg = img;
+    const c = $('#musicBg');
+    const x = c.getContext('2d');
+    if (!x) return;
+    const W = 96, H = 54;
+    c.width = W; c.height = H;
+    x.fillStyle = '#08080b'; x.fillRect(0, 0, W, H);
+    if (musicImg) {
+      try {
+        const s = document.createElement('canvas'); s.width = 24; s.height = 14;
+        s.getContext('2d').drawImage(musicImg, 0, 0, 24, 14);
+        x.save();
+        if ('filter' in x) x.filter = 'blur(6px) saturate(1.6)';
+        x.globalAlpha = 0.75;
+        x.drawImage(s, -W * 0.2, -H * 0.2, W * 1.4, H * 1.4);
+        x.restore();
+        x.fillStyle = 'rgba(8, 8, 11, 0.45)'; x.fillRect(0, 0, W, H);
+      } catch {}
+    }
+  }
+
+  function setSpin(on) {
+    const target = on ? 1 : 0;
+    if (target === spinTarget) return;
+    spinTarget = target;
+    $('#stage').classList.toggle('spinning', on);
+    if (!discAnim) {
+      discAnim = $('#disc').animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: reduceMotion ? 6000 : 2400, iterations: Infinity });
+      discAnim.pause();
+    }
+    if (on && discAnim.playState !== 'running') { discAnim.playbackRate = Math.max(spinRate, 0.01); discAnim.play(); }
+    cancelAnimationFrame(spinRaf);
+    // ease up to speed like a turntable motor; coast down a little longer
+    const from = spinRate, t0 = performance.now(), dur = on ? 1100 : 1600;
+    const step = (now) => {
+      const k = Math.min(1, (now - t0) / dur);
+      const e = 1 - Math.pow(1 - k, 3);
+      spinRate = from + (target - from) * e;
+      discAnim.playbackRate = Math.max(spinRate, 0.001);
+      if (k < 1) spinRaf = requestAnimationFrame(step);
+      else if (!on) { discAnim.pause(); spinRate = 0; }
+    };
+    spinRaf = requestAnimationFrame(step);
+  }
+
+  function updateSpin() {
+    let on = false;
+    try { on = isMusic() && !!S?.playing && playerReady && loadedVid === S.videoId && player.getPlayerState() === YS.PLAYING; } catch {}
+    setSpin(on);
+  }
+
+  // The tonearm rests beside the record when paused, drops onto the outer groove on play
+  // and creeps toward the label as the song plays, like a real one.
+  let armDeg = null;
+  function updateArm() {
+    let deg = 0;
+    if (isMusic() && S?.playing && S.videoId) {
+      const dur = playerReady && loadedVid === S.videoId ? player.getDuration() || 0 : 0;
+      deg = 17 + 16 * (dur ? clamp(expectedPos() / dur, 0, 1) : 0);
+    }
+    deg = Math.round(deg * 10) / 10;
+    if (deg === armDeg) return;
+    armDeg = deg;
+    $('#tonearm').style.transform = `rotate(${deg}deg)`;
+  }
+
   function renderNowPlaying() {
     renderPlayBtn();
     const np = $('#nowPlaying');
@@ -1192,6 +1340,7 @@
     np.querySelector('.np-title').textContent = S.title || 'Now playing';
     np.querySelector('.np-sub').textContent = [S.author, S.picker ? `picked by ${S.picker}` : ''].filter(Boolean).join(' · ');
     renderPlayBtn();
+    renderMusic();
   }
 
   function renderMembers() {
@@ -1214,6 +1363,7 @@
     }
     av.title = members.map((m) => m.name).join(', ');
     $('#onlineCount').textContent = members.length;
+    renderMusic();
   }
 
   // ---------------- chat ----------------
@@ -1261,7 +1411,7 @@
         const img = document.createElement('img'); img.src = thumb(vid, 'mqdefault'); img.alt = '';
         const sp = document.createElement('span'); sp.textContent = '▶ Play for everyone';
         card.append(img, sp);
-        card.onclick = () => loadVideo(vid, parseStart(urlMatch[0]));
+        card.onclick = () => loadVideo(vid, parseStart(urlMatch[0]), msg.text);
         b.append(card);
       }
       wrap.append(b);
