@@ -679,6 +679,21 @@ input:not([type='range']):focus { border-color: rgba(255, 255, 255, 0.28); backg
 }
 .stage.music-mode .music-view { opacity: 1; visibility: visible; transition: opacity 0.7s var(--ease), visibility 0s; }
 .stage.music-mode .veil { display: none; }
+/* Lighter music mode. YouTube has no audio-only embed, but it picks the video quality
+   from the player's size: shrunk to a tiny player hidden under the record, it streams
+   and decodes the lowest quality (144p) instead of HD, so far less data, memory and
+   battery go to a video nobody sees. It stays inside the page (a player that is fully
+   hidden or off-screen gets throttled by the browser and can stall the sound). The
+   shrink waits for the record to fade in; going back to video restores it at once. */
+.stage.music-mode .frame #yt, .stage.music-mode .frame iframe {
+  top: 0; left: 0; width: 160px; height: 90px;
+  transition: top 0s 0.7s, width 0s 0.7s, height 0s 0.7s;
+}
+/* a blocked start needs the tap inside YouTube's player, so it gets its full size back */
+.stage.music-mode .frame.blocked #yt, .stage.music-mode .frame.blocked iframe {
+  top: calc(-1 * var(--crop)); width: 100%; height: calc(100% + 2 * var(--crop)); transition: none;
+}
+.stage.music-mode .frame.blocked .music-view { visibility: hidden; }
 .stage.music-mode .nowplaying { display: none; }
 .music-bg { position: absolute; inset: 0; width: 100%; height: 100%; }
 .music-view::after {

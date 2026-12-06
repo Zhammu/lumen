@@ -705,6 +705,7 @@
     state: S, expected: expectedPos(), player: playerReady ? playerTime() : null,
     driftMs: playerReady ? Math.round((playerTime() - expectedPos()) * 1000) : null,
     offsetMs: +offset.toFixed(2), rttMs: +rtt.toFixed(1), fineRate, seekLead, status: syncStatus, cid,
+    quality: playerReady ? player.getPlaybackQuality?.() : null,
     measuredDriftMs: Math.round(driftShown * 1000), stats: { ...stats }, rate: curRate, coarseRate,
     struggling: stalls.length > 0 && now() - stalls[stalls.length - 1] < 30000,
   });
@@ -1223,6 +1224,26 @@
     if (on) renderMusic();
     updateArm();
     updateSpin();
+    if (on && modeShown === false) lightenPlayer();
+    modeShown = on;
+  }
+
+  // YouTube picks the video quality only when a video starts loading, not when the
+  // player shrinks. So on switching to music mode the song is reloaded at the same spot
+  // in the now tiny player, which makes YouTube stream its lowest quality. (Back in
+  // video mode it raises the quality by itself as the player grows.)
+  let modeShown = null, lightenT;
+  function lightenPlayer() {
+    clearTimeout(lightenT);
+    lightenT = setTimeout(() => {
+      if (!isMusic() || !playerReady || !S?.videoId || loadedVid !== S.videoId || $('#frame').classList.contains('blocked')) return;
+      const at = expectedPos();
+      try {
+        if (S.playing) { player.loadVideoById({ videoId: S.videoId, startSeconds: at + seekLead }); lastStartAt = now(); lastSeekAt = now(); }
+        else player.cueVideoById({ videoId: S.videoId, startSeconds: at });
+        curRate = 1; driftWin.length = 0;
+      } catch {}
+    }, 800); // after the player has shrunk (the shrink waits for the record to fade in)
   }
 
   // "Artist - Song (Official Video)" → { title: "Song", artist: "Artist" }
