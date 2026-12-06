@@ -149,7 +149,9 @@ input:not([type='range']):focus { border-color: #1c62b9; }
    LANDING
    ============================================================ */
 .landing { height: 100%; overflow-y: auto; padding: 0 16px 40px; display: flex; flex-direction: column; }
-.landing-top { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 56px; flex: none; }
+/* content sits a little above center; the profile pill lives under the card */
+.landing .hero { padding: 24px 0 8vh; }
+.landing-pf { margin-top: 20px; }
 .hero-logo { width: clamp(96px, 16vw, 132px); height: auto; margin-bottom: 20px; }
 .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 0; max-width: 560px; margin: 0 auto; width: 100%; }
 .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.035em; }
