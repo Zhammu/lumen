@@ -1,7 +1,7 @@
 /* ============================================================
    lumen — styled after YouTube's dark theme
    Flat #0f0f0f canvas, #272727 / translucent-white surfaces, #aaa secondary text,
-   Roboto, pill buttons, 8px chips, 12px cards, red progress. No glass, no blur:
+   Roboto, pill buttons, 8px chips, 12px cards, orange (#fcad2c) progress. No glass, no blur:
    nothing on the page needs repainting while a video plays.
    ============================================================ */
 :root {
@@ -17,11 +17,11 @@
   --fg: #f1f1f1;
   --fg-2: #aaaaaa;
   --fg-3: #717171;
-  --red: #ff0033;
+  --accent: #fcad2c;        /* the one highlight color (was YouTube red) */
   --blue: #3ea6ff;
   --ok: #2ba640;
   --warn: #ffd166;
-  --bad: #ff4e45;
+  --bad: #fcad2c;
   --r: 12px;
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
   --ease: cubic-bezier(0.2, 0, 0, 1);
@@ -155,7 +155,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .hero-logo { width: clamp(96px, 16vw, 132px); height: auto; margin-bottom: 20px; }
 .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 0; max-width: 560px; margin: 0 auto; width: 100%; }
 .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.035em; }
-.hero h1 em { font-style: normal; color: var(--red); }
+.hero h1 em { font-style: normal; color: var(--accent); }
 .hero h1 { margin-bottom: 32px; }
 .card {
   width: 100%; max-width: 400px; padding: 24px; display: grid; gap: 16px; text-align: left;
@@ -288,9 +288,9 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   background: var(--bg-2);
 }
 .tap-orb {
-  width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; background: var(--red);
+  width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; background: var(--accent);
 }
-.tap-orb svg { fill: #fff; stroke: none; width: 26px; height: 26px; margin-left: 2px; }
+.tap-orb svg { fill: #0f0f0f; stroke: none; width: 26px; height: 26px; margin-left: 2px; }
 /* two big round sources: YouTube (videos) and YT Music (music mode) */
 .src-btn { display: flex; flex-direction: column; align-items: center; gap: 12px; padding: 8px; border-radius: 16px; color: var(--fg); }
 .src-orb {
@@ -372,19 +372,19 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .ctl.play .i-pause { opacity: 0; transform: scale(0.6); }
 .ctl.play.playing .i-play { opacity: 0; transform: scale(0.6); }
 .ctl.play.playing .i-pause { opacity: 1; transform: none; }
-.ctl[aria-pressed='true'] { color: var(--red); }
+.ctl[aria-pressed='true'] { color: var(--accent); }
 
 .time { font-size: 13px; min-width: 38px; text-align: center; color: var(--fg); font-family: var(--sans); font-feature-settings: 'tnum'; }
 .time.dim { color: var(--fg-2); }
 
-/* YouTube's progress bar: thin grey rail, lighter buffer, red fill, red dot on hover */
+/* progress bar: thin grey rail, lighter buffer, accent fill, accent dot on hover */
 .scrub { position: relative; flex: 1; height: 32px; display: flex; align-items: center; cursor: pointer; touch-action: none; outline: none; }
 .scrub-track { position: relative; width: 100%; height: 3px; background: rgba(255, 255, 255, 0.2); overflow: hidden; transition: height 0.1s; }
 .scrub:hover .scrub-track, .scrub.drag .scrub-track { height: 5px; }
 .scrub-buf { position: absolute; inset: 0 auto 0 0; background: rgba(255, 255, 255, 0.4); width: 0; }
-.scrub-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--red); }
+.scrub-fill { position: absolute; inset: 0 auto 0 0; width: 0; background: var(--accent); }
 .scrub-thumb {
-  position: absolute; left: 0; top: 50%; width: 13px; height: 13px; border-radius: 50%; background: var(--red);
+  position: absolute; left: 0; top: 50%; width: 13px; height: 13px; border-radius: 50%; background: var(--accent);
   transform: translate(-50%, -50%) scale(0); transition: transform 0.1s;
 }
 .scrub:hover .scrub-thumb, .scrub.drag .scrub-thumb { transform: translate(-50%, -50%) scale(1); }
@@ -416,7 +416,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .np-eq { display: flex; align-items: flex-end; gap: 2px; height: 16px; flex: none; }
 .np-eq b { width: 3px; background: var(--fg-3); border-radius: 1px; height: 30%; transition: height 0.3s var(--ease), background 0.3s; }
 /* static "playing" bars (endlessly bouncing ones re-laid-out the page every frame) */
-.np-eq.on b { background: var(--red); }
+.np-eq.on b { background: var(--accent); }
 .np-eq.on b:nth-child(1) { height: 55%; }
 .np-eq.on b:nth-child(2) { height: 100%; }
 .np-eq.on b:nth-child(3) { height: 75%; }
@@ -486,7 +486,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 500;
 }
 .online { font-size: 13px; color: var(--fg-2); font-weight: 400; display: inline-flex; align-items: center; gap: 6px; }
-.online i { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+.online i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
 .online b { color: var(--fg); font-weight: 500; }
 .messages {
   flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
@@ -633,7 +633,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .vcard:hover .vthumb::after { opacity: 1; }
 .vcard:active .vthumb { opacity: 0.85; }
 .vdur { position: absolute; right: 8px; bottom: 8px; z-index: 1; font-size: 12px; font-weight: 500; padding: 1px 4px; border-radius: 4px; background: rgba(0, 0, 0, 0.6); }
-.vdur.live { background: #cc0000; font-weight: 700; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
+.vdur.live { background: var(--accent); color: #0f0f0f; font-weight: 700; font-size: 11px; letter-spacing: 0.04em; text-transform: uppercase; }
 .vtitle { font-size: 16px; font-weight: 500; line-height: 1.375; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
 .vmeta { font-size: 14px; color: var(--fg-2); margin-top: -8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .vcard.skel .vthumb, .vcard.skel .vtitle, .vcard.skel .vmeta {
@@ -772,7 +772,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   content: ''; width: 0.62em; height: 0.62em; border-radius: 50%; flex: none;
   background: var(--fg-3); transition: background 0.3s;
 }
-.stage.spinning .track-state::before { background: var(--red); }
+.stage.spinning .track-state::before { background: var(--accent); }
 .track-title {
   font-size: clamp(16px, 4.2cqw, 54px); font-weight: 700; letter-spacing: -0.02em; line-height: 1.12;
   display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; text-wrap: balance;

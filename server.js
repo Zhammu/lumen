@@ -37,7 +37,7 @@ const MIME = {
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 const CODE_RE = /^[A-Z0-9]{6}$/;
 const VIDEO_RE = /^[A-Za-z0-9_-]{11}$/;
-const COLORS = ['#ff7a90', '#ffb86b', '#ffe066', '#7cf29c', '#5ee7df', '#7aa8ff', '#b892ff', '#ff8be0', '#9df0ff', '#c8ff7a'];
+const COLORS = ['#fcad2c', '#ffe066', '#7cf29c', '#5ee7df', '#7aa8ff', '#b892ff', '#9df0ff', '#c8ff7a', '#ffd9a0', '#a0e8c0'];
 const EMOJI = ['🔥', '😂', '😮', '❤️', '👏', '💀'];
 
 /** @type {Map<string, Room>} */
