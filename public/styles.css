@@ -181,23 +181,15 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   grid-template-rows: 56px minmax(0, 1fr);
   grid-template-areas: 'top top' 'stage chat';
   column-gap: 24px;
-  padding: 0 24px 24px;
+  /* 8px on top + the bar's own 10px = the 18px between the bar and the video (bar row 56, pills 36, stage 8) */
+  padding: 8px 24px 24px;
   max-width: 1800px; margin: 0 auto;
 }
 .topbar { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
-.avatars { padding: 0 6px; gap: 0; background: none; }
-.avatars:hover { background: none; }
-.avatars:empty { display: none; }
-.av {
-  width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
-  font-size: 12px; font-weight: 500; color: #0f0f0f;
-  border: 2px solid var(--bg); margin-left: -8px;
-  animation: avIn 0.3s var(--ease) backwards;
-}
-.av:first-child { margin-left: 0; }
-.av.more { background: var(--surface); color: var(--fg); font-size: 11px; }
-@keyframes avIn { from { transform: scale(0.5); opacity: 0; } }
+/* how many are in the room; a tap lists them in the chat */
+.pill.members { padding: 0 14px 0 12px; }
+.pill.members b { font-weight: 500; font-feature-settings: 'tnum'; min-width: 1ch; text-align: center; }
 
 /* ---------------- stage ---------------- */
 .stage { grid-area: stage; display: flex; flex-direction: column; gap: 4px; min-height: 0; justify-content: flex-start; padding-top: 8px; }
@@ -502,19 +494,21 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   bottom: calc(max(6px, env(safe-area-inset-bottom)) + 64px); overflow: hidden;
   transition: bottom 0.3s var(--ease);
 }
+/* messages slide in at the middle of the right edge, a little in from it */
 .fs-chat {
-  position: absolute; right: max(16px, env(safe-area-inset-right)); width: min(340px, 46vw);
-  bottom: calc(max(6px, env(safe-area-inset-bottom)) + 70px);
-  display: flex; flex-direction: column; align-items: flex-end; gap: 8px;
-  transition: bottom 0.3s var(--ease);
+  position: absolute; right: max(20px, env(safe-area-inset-right)); width: min(340px, 46vw);
+  top: 12%; bottom: 12%;
+  display: flex; flex-direction: column; justify-content: center; align-items: flex-end; gap: 8px;
 }
-.stage.fs.idle .fs-reacts, .stage.fs.idle .fs-chat { bottom: max(18px, env(safe-area-inset-bottom)); }
+.stage.fs.idle .fs-reacts { bottom: max(18px, env(safe-area-inset-bottom)); }
 .fs-msg {
   max-width: 100%; padding: 8px 12px; border-radius: 8px;
   background: rgba(15, 15, 15, 0.85); color: #fff; font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
   animation: fsIn 0.3s var(--ease) both, fsOut 0.3s var(--ease) 3s forwards;
 }
 .fs-msg b { display: block; font-size: 12px; font-weight: 500; margin-bottom: 2px; }
+/* room notes (joined, left, paused…): smaller and quieter than messages */
+.fs-msg.sys { padding: 5px 10px; border-radius: 14px; font-size: 12px; color: rgba(255, 255, 255, 0.8); background: rgba(15, 15, 15, 0.7); }
 @keyframes fsIn { from { opacity: 0; transform: translateX(40px); } }
 @keyframes fsOut { to { opacity: 0; transform: translateX(30px); } }
 
@@ -523,13 +517,6 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   grid-area: chat; position: relative; display: flex; flex-direction: column; min-height: 0; margin-top: 8px;
   background: var(--bg); border: 1px solid var(--line); border-radius: 12px; overflow: hidden;
 }
-.chat-head {
-  display: flex; justify-content: space-between; align-items: center; height: 48px; flex: none;
-  padding: 0 16px; border-bottom: 1px solid var(--line); font-size: 16px; font-weight: 500;
-}
-.online { font-size: 13px; color: var(--fg-2); font-weight: 400; display: inline-flex; align-items: center; gap: 6px; }
-.online i { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
-.online b { color: var(--fg); font-weight: 500; }
 .messages {
   flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; padding: 8px 12px;
   scrollbar-width: thin; scrollbar-color: #3f3f3f transparent;
@@ -849,14 +836,15 @@ input:not([type='range']):focus { border-color: #1c62b9; }
    RESPONSIVE
    ============================================================ */
 @media (max-width: 1100px) {
-  .room { grid-template-columns: minmax(0, 1fr) 340px; column-gap: 16px; padding: 0 16px 16px; }
+  .room { grid-template-columns: minmax(0, 1fr) 340px; column-gap: 16px; padding: 8px 16px 16px; }
 }
 @media (max-width: 900px) {
   .room {
     grid-template-columns: minmax(0, 1fr);
     grid-template-rows: 52px auto minmax(0, 1fr);
     grid-template-areas: 'top' 'stage' 'chat';
-    padding: 0 12px max(12px, env(safe-area-inset-bottom));
+    /* 4px on top + the bar's 8px = the 12px between the bar and the video (bar row 52, pills 36, stage 4) */
+    padding: 4px 12px max(12px, env(safe-area-inset-bottom));
   }
   .stage { padding-top: 4px; }
   .frame { max-height: none; }
@@ -871,7 +859,6 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   .vol input[type='range'] { display: none; }
   .time { min-width: 32px; font-size: 12px; }
   .chat { margin-top: 4px; }
-  .chat-head { display: none; }
   .react-bar { border-top: 0; }
   .react-bar button { height: 32px; font-size: 17px; }
   .toast { left: 50%; transform: translate(-50%, 20px); bottom: max(20px, env(safe-area-inset-bottom)); text-align: center; }

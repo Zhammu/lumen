@@ -384,7 +384,7 @@
     if (S.videoId !== prevVid || initial) onVideoChange();
     if (!initial && prevAction !== S.rev && S.by && S.by !== myName && S.action && S.action !== 'load') {
       const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos), mode: S.mode === 'music' ? 'switched to music mode' : 'switched to video mode' }[S.action];
-      if (label) toast(`${S.by} ${label}`);
+      if (label) { toast(`${S.by} ${label}`); if (isFs()) showFsMsg({ sys: true, text: `${S.by} ${label}` }); } // the toast is hidden behind a fullscreen video
     }
     driftWin.length = 0; badCount = 0; holdUntil = 0;
     scheduleStart();
@@ -1337,6 +1337,7 @@
 
     // YouTube browser
     $('#browseBtn').onclick = toggleSources;
+    $('#membersBtn').onclick = listMembers;
     $('#emptyClose').onclick = () => { srcOpen = false; renderSources(); };
     // a tap beside the circles closes them (only when they cover a video)
     $('#empty').onclick = (e) => { if (e.target.id === 'empty' && srcOpen) { srcOpen = false; renderSources(); } };
@@ -1916,27 +1917,18 @@
 
   function renderMembers() {
     noteFaces();
-    const av = $('#avatars');
-    av.innerHTML = '';
-    const shown = members.slice(0, 4);
-    shown.forEach((m) => {
-      const d = document.createElement('span');
-      d.className = 'av';
-      const a = okAvatar(m.avatar);
-      if (a) { d.style.background = `center / cover no-repeat url("${a}")`; d.classList.add('photo'); }
-      else { d.style.background = m.color; d.textContent = initials(m.name); }
-      d.title = m.name + (m.id === me?.id ? ' (you)' : '');
-      av.append(d);
-    });
-    if (members.length > 4) {
-      const d = document.createElement('span');
-      d.className = 'av more';
-      d.textContent = '+' + (members.length - 4);
-      av.append(d);
-    }
-    av.title = members.map((m) => m.name).join(', ');
-    $('#onlineCount').textContent = members.length;
+    const n = Math.max(1, members.length);
+    $('#memberCount').textContent = n;
+    $('#membersBtn').setAttribute('aria-label', `Who's here: ${n}`);
     renderMusic();
+  }
+  // The member count in the top bar: a tap lists everyone in the chat, as a note only this
+  // person sees (like "… joined"). It never pops up over a fullscreen video.
+  function listMembers() {
+    const names = members.map((m) => m.name + (m.id === me?.id ? ' (you)' : ''));
+    const text = names.length === 1 ? `Just you here for now: ${names[0]}` : `${names.length} here: ${names.join(', ')}`;
+    renderMsg({ sys: true, text, local: true });
+    scrollChat();
   }
 
   // ---------------- chat ----------------
@@ -2050,22 +2042,41 @@
     }
     while (box.children.length > 300) box.firstChild.remove();
     if (!bulk && stick) scrollChat();
-    if (!bulk && !msg.sys && msg.uid !== me?.id && isFs()) showFsMsg(msg);
+    // fullscreen shows others' messages and room notes (joined, left, …), never notes only for this person
+    if (!bulk && !msg.local && msg.uid !== me?.id && isFs()) showFsMsg(msg);
     if (msg.uid && msg.uid !== me?.id) clearTyping(msg.name);
   }
 
   // Fullscreen: others' messages slide in on the right and leave after ~3 s.
+  // The stack sits centred on the right edge, so when one is added or leaves the others glide
+  // to their new places instead of jumping.
   function showFsMsg(msg) {
     const box = $('#fsChat');
     const el = document.createElement('div');
-    el.className = 'fs-msg';
-    const n = document.createElement('b');
-    n.textContent = msg.name;
-    n.style.color = msg.color || 'var(--fg-2)';
-    el.append(n, document.createTextNode(msg.text.length > 160 ? msg.text.slice(0, 157) + '…' : msg.text));
-    box.append(el);
-    while (box.children.length > 4) box.firstChild.remove();
-    setTimeout(() => el.remove(), 3500);
+    const text = msg.text.length > 160 ? msg.text.slice(0, 157) + '…' : msg.text;
+    if (msg.sys) { el.className = 'fs-msg sys'; el.textContent = text; }
+    else {
+      el.className = 'fs-msg';
+      const n = document.createElement('b');
+      n.textContent = msg.name;
+      n.style.color = msg.color || 'var(--fg-2)';
+      el.append(n, document.createTextNode(text));
+    }
+    glide(box, () => {
+      box.append(el);
+      while (box.children.length > 4) box.firstChild.remove();
+    });
+    setTimeout(() => { if (el.isConnected) glide(box, () => el.remove()); }, 3500);
+  }
+  function glide(box, change) {
+    const kids = [...box.children], before = new Map(kids.map((k) => [k, k.getBoundingClientRect().top]));
+    change();
+    for (const k of box.children) {
+      const was = before.get(k);
+      if (was == null) continue;
+      const dy = was - k.getBoundingClientRect().top;
+      if (Math.abs(dy) > 0.5) k.animate([{ translate: `0 ${dy}px` }, { translate: '0 0' }], { duration: 300, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
+    }
   }
 
   const typers = new Map();
