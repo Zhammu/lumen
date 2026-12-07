@@ -60,9 +60,22 @@ function cookieMatches(c, u) {
   const p = c.path || '/';
   return u.pathname.startsWith(p);
 }
+// Asking the live browser for cookies takes a round trip; pieces of one stream share a folder,
+// so its answer is reused for a few seconds.
 async function cookieHeader(s, u) {
   let list = null;
-  if (s.live) { try { list = await s.live(u.href); } catch {} }
+  if (s.live) {
+    const k = u.origin + u.pathname.replace(/[^/]*$/, '');
+    const c = s.ck && s.ck.get(k);
+    if (c && Date.now() - c.t < 15000) list = c.list;
+    else {
+      try { list = await s.live(u.href); } catch {}
+      if (list) {
+        (s.ck || (s.ck = new Map())).set(k, { list, t: Date.now() });
+        if (s.ck.size > 200) s.ck.delete(s.ck.keys().next().value);
+      }
+    }
+  }
   if (!list) list = s.cookies.filter((c) => cookieMatches(c, u));
   return list.map((c) => `${c.name}=${c.value}`).join('; ');
 }
@@ -72,7 +85,8 @@ function resolve(base, ref) { try { return new URL(ref, base).href; } catch { re
 
 function rewriteHls(text, url, rid) {
   const master = /#EXT-X-STREAM-INF/i.test(text);
-  return text.split(/\r?\n/).map((line) => {
+  const pieces = [];
+  const out = text.split(/\r?\n/).map((line) => {
     const l = line.trim();
     if (!l) return line;
     if (l.startsWith('#')) {
@@ -87,8 +101,11 @@ function rewriteHls(text, url, rid) {
     }
     const abs = resolve(url, l);
     if (!abs || !/^https?:/i.test(abs)) return line;
+    if (!master) pieces.push(abs);
     return via(rid, abs, !master);
   }).join('\n');
+  if (pieces.length) notePieces(pieces);
+  return out;
 }
 
 function rewriteDash(text, url, rid) {
@@ -139,6 +156,33 @@ setInterval(() => {
   for (const [k, v] of cache) if (t - v.t > 10 * 60 * 1000) { cache.delete(k); cacheBytes -= v.buf.length; }
 }, 60 * 1000).unref();
 
+// ---------------- read-ahead ----------------
+// A stream's playlist lists its pieces in order. When a player asks for one, the next few are
+// fetched in the background, so they're already here when it wants them: a slow or far-away
+// site no longer makes the video wait (or stall) between pieces, and everyone in the room
+// shares the same copies.
+const AHEAD = 4; // pieces kept ready (a piece is usually 2–10 s of video)
+const AHEAD_AT_ONCE = 2; // per stream, so the site isn't flooded
+const nextOf = new Map(); // piece link -> { list, i }
+const keyOf = (u) => { try { const x = new URL(u); return x.origin + x.pathname + x.search; } catch { return u; } };
+function notePieces(list) {
+  list = list.map(keyOf);
+  list.forEach((u, i) => { nextOf.delete(u); nextOf.set(u, { list, i }); });
+  while (nextOf.size > 50000) nextOf.delete(nextOf.keys().next().value);
+}
+function readAhead(s, target) {
+  const at = nextOf.get(target);
+  if (!at) return;
+  s.ahead = s.ahead || 0;
+  for (let k = 1; k <= AHEAD && s.ahead < AHEAD_AT_ONCE; k++) {
+    const u = at.list[at.i + k];
+    if (!u) break;
+    if (cache.has(u) || inflight.has(u)) continue;
+    s.ahead++;
+    getPiece(s, u).catch(() => {}).finally(() => { s.ahead--; });
+  }
+}
+
 // ---------------- fetching ----------------
 async function siteFetch(s, target, extra = {}, signal) {
   const u = new URL(target);
@@ -172,9 +216,26 @@ async function getPiece(s, target) {
   if (hit) return hit;
   if (inflight.has(target)) return inflight.get(target);
   const p = (async () => {
-    const { r } = await siteFetch(s, target, {}, AbortSignal.timeout(30000));
-    if (!r.ok) { try { r.body?.cancel(); } catch {} const e = new Error('status'); e.status = r.status; throw e; }
-    let buf = await readAll(r.body, 60 * 1024 * 1024);
+    // A hiccup at the site (timeout, dropped connection, 5xx, "slow down") is tried again
+    // before the player ever sees an error; a real "no" (403, 404) is not.
+    let r, buf, err;
+    for (let attempt = 0; attempt < 3 && !buf; attempt++) {
+      if (attempt) await new Promise((ok) => setTimeout(ok, attempt === 1 ? 400 : 1500));
+      try {
+        ({ r } = await siteFetch(s, target, {}, AbortSignal.timeout(30000)));
+        if (!r.ok) {
+          try { r.body?.cancel(); } catch {}
+          err = new Error('status'); err.status = r.status;
+          if (r.status < 500 && r.status !== 408 && r.status !== 429) break;
+          continue;
+        }
+        buf = await readAll(r.body, 60 * 1024 * 1024);
+      } catch (e) {
+        err = e;
+        if (e.message === 'blocked' || e.message === 'too big') break;
+      }
+    }
+    if (!buf) throw err || new Error('failed');
     const skip = junkPrefix(buf);
     const type = pieceType(buf, skip, r.headers.get('content-type'));
     if (skip) buf = buf.subarray(skip);
@@ -201,7 +262,9 @@ async function handle(req, res, rawPath, search) {
   res.on('close', () => ac.abort());
   try {
     if (m[2] === 's' && !req.headers.range) {
-      const p = await getPiece(s, target);
+      readAhead(s, keyOf(target));
+      const p = await getPiece(s, keyOf(target));
+      readAhead(s, keyOf(target)); // a slot may have freed up while this one loaded
       res.writeHead(200, { 'Content-Type': p.type, 'Content-Length': p.buf.length, 'Cache-Control': 'private, max-age=600' });
       return res.end(p.buf);
     }

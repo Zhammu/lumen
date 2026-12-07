@@ -618,11 +618,47 @@
       document.head.append(s);
     }));
   }
+  // Web streams: a deep buffer, patient retries and careful quality steps, so a slow moment at
+  // the site is ridden out instead of showing as a stall.
+  const HLS_SMOOTH = {
+    capLevelToPlayerSize: true,
+    startFragPrefetch: true,
+    maxBufferLength: 60, // seconds kept ready ahead…
+    maxMaxBufferLength: 120, // …and up to this when pieces are small
+    maxBufferSize: 90 * 1000 * 1000, // phones evict above this anyway
+    backBufferLength: 30,
+    maxBufferHole: 0.5, // step over tiny gaps between pieces instead of waiting
+    abrEwmaDefaultEstimate: 1.5e6, // first guess at the speed, before anything is measured
+    abrBandWidthFactor: 0.8, // stay well inside the measured speed…
+    abrBandWidthUpFactor: 0.6, // …and step up in quality only with lots of room
+    fragLoadPolicy: { default: {
+      maxTimeToFirstByteMs: 15000, maxLoadTimeMs: 60000,
+      timeoutRetry: { maxNumRetry: 4, retryDelayMs: 0, maxRetryDelayMs: 0 },
+      errorRetry: { maxNumRetry: 8, retryDelayMs: 800, maxRetryDelayMs: 8000, backoff: 'exponential' },
+    } },
+    playlistLoadPolicy: { default: {
+      maxTimeToFirstByteMs: 10000, maxLoadTimeMs: 20000,
+      timeoutRetry: { maxNumRetry: 3, retryDelayMs: 0, maxRetryDelayMs: 0 },
+      errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000, backoff: 'exponential' },
+    } },
+  };
+  const DASH_SMOOTH = { streaming: {
+    buffer: { bufferTimeDefault: 30, bufferTimeAtTopQuality: 45, bufferTimeAtTopQualityLongForm: 60, bufferToKeep: 30 },
+    retryAttempts: { MediaSegment: 8, MPD: 5, InitializationSegment: 5 },
+    retryIntervals: { MediaSegment: 1000, MPD: 1000, InitializationSegment: 1000 },
+    abr: { initialBitrate: { video: 1500 } },
+  } };
   const hv = (() => {
     const v = $('#hv');
     let hls = null, dash = null, key = '', started = false, pendingSeek = null, errShown = '';
     const mine = () => player === api;
     v.addEventListener('ratechange', () => { if (mine()) onRateEvent(v.playbackRate); });
+    // Really stuck waiting for data, as the video itself reports it. (readyState alone dips for
+    // a moment while playing perfectly well, which made the sync think the line was struggling.)
+    let stuck = false, lastT = 0;
+    v.addEventListener('waiting', () => { stuck = true; });
+    for (const ev of ['playing', 'pause', 'seeked', 'emptied']) v.addEventListener(ev, () => { stuck = false; });
+    v.addEventListener('timeupdate', () => { if (v.currentTime !== lastT) { lastT = v.currentTime; if (!v.seeking) stuck = false; } });
     for (const ev of ['playing', 'pause', 'waiting', 'ended', 'canplay', 'seeked']) {
       v.addEventListener(ev, () => {
         if (!mine()) return;
@@ -659,7 +695,7 @@
             await loadScript('/vendor/hls.min.js');
             if (key !== k) return;
             if (window.Hls && Hls.isSupported()) {
-              hls = new Hls({ capLevelToPlayerSize: true, maxBufferLength: 40, backBufferLength: 30, startFragPrefetch: true, startLevel: isMusic() ? 0 : -1, startPosition: pendingSeek ?? -1 });
+              hls = new Hls({ ...HLS_SMOOTH, startLevel: isMusic() ? 0 : -1, startPosition: pendingSeek ?? -1 });
               // hls.js starts loading where the room is; a live stream has no shared
               // timeline, so it goes back to the live edge.
               const at = pendingSeek;
@@ -682,6 +718,7 @@
             await loadScript('/vendor/dash.min.js');
             if (key !== k) return;
             dash = dashjs.MediaPlayer().create();
+            try { dash.updateSettings(DASH_SMOOTH); } catch {}
             dash.initialize(v, src, false);
             dash.on('error', () => fail());
             return;
@@ -710,7 +747,7 @@
         if (!key) return YS.UNSTARTED;
         if (v.ended) return YS.ENDED;
         if (v.paused) return started ? YS.PAUSED : YS.CUED;
-        if (v.seeking || v.readyState < 3) return YS.BUFFERING;
+        if (v.seeking || stuck || v.readyState < 2) return YS.BUFFERING;
         return YS.PLAYING;
       },
       getCurrentTime: () => v.currentTime || 0,
@@ -902,6 +939,8 @@
         setRate(1); lastRateAt = t; driftWin.length = 0;
         return;
       }
+      // the page's own player: a gap that grew while catching up gets a little more speed
+      if (player === hv && curRate > 1 && curRate < 1.15 && d < -1.5) { setRate(1.15); stats.rateChanges++; }
     }
     driftWin.push({ t, d });
     while (driftWin.length && t - driftWin[0].t > 2500) driftWin.shift();
@@ -930,9 +969,12 @@
     const cooled = t - lastFixAt > 6000;
 
     const solo = members.length < 2; // alone: only big gaps (e.g. after a long stall) are fixed
+    // The page's own player (web videos, local files) changes speed without a hiccup, so it
+    // closes gaps of a few seconds by playing a little faster or slower: no visible jump or pause.
+    const glide = player === hv;
 
     // Behind, and the moment we need is already downloaded: one instant jump.
-    if (!solo && med < (struggling ? -0.9 : -1.2) && bufEnd - target > (struggling ? 5 : 3) && cooled) {
+    if (!solo && med < (glide ? -3 : struggling ? -0.9 : -1.2) && bufEnd - target > (struggling ? 5 : 3) && cooled) {
       fix('seek'); setRate(1); seekTo(target); calib = { t };
       return;
     }
@@ -948,7 +990,7 @@
     }
 
     // Ahead (rare: only after an overshoot): hold still for the lead.
-    if (!solo && med > 0.7 && cooled) {
+    if (!solo && med > (glide ? 3 : 0.7) && cooled) {
       fix('hold'); setRate(1);
       player.pauseVideo();
       holdUntil = t + (med - 0.1) * 1000;
@@ -963,7 +1005,7 @@
     let r = curRate;
     // Watching alone there's nobody to be in sync with: never touch the speed.
     if (solo) r = 1;
-    else if (struggling && cushion < 10) r = 1;
+    else if (struggling && cushion < 10 && med < 0) r = 1; // slowing down needs no extra data, so it's still fine
     else if (curRate === 1) {
       // A plain <video> changes speed without a hiccup, so local files and web videos
       // can be held much closer than YouTube's player.
@@ -971,8 +1013,8 @@
       const start = smooth ? (TOUCH ? 0.15 : 0.08) : RATE_START;
       if (t - lastRateAt > (smooth ? 3000 : RATE_GAP_MS)) {
         const fine = fineRate !== false; // unknown → try a fine rate; it doubles as the test
-        if (med < -start) r = fine ? (med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
-        else if (med > start) r = fine ? 0.95 : coarseRate ? 0.75 : 1;
+        if (med < -start) r = fine ? (glide && med < -1.5 ? 1.15 : med < -0.6 ? 1.1 : 1.05) : coarseRate ? 1.25 : 1;
+        else if (med > start) r = fine ? (glide && med > 1 ? 0.9 : 0.95) : coarseRate ? 0.75 : 1;
       }
     } // (a running correction is stopped above, from the newest reading)
     if (r !== curRate) { stats.rateChanges++; lastRateAt = t; }
