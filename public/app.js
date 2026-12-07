@@ -1957,7 +1957,9 @@
       if (!typing()) { kbUp = false; clearTimeout(guessT); guessT = 0; root.style.removeProperty('--app-h'); return; }
       const h = Math.round(vv.height), kb = fullH - h;
       if (kb > 100) {
+        const first = !kbUp;
         kbUp = true; clearTimeout(guessT); guessT = 0; setH(h);
+        if (first && document.activeElement?.id === 'chatInput') requestAnimationFrame(() => scrollChat(true)); // newest messages in view
         if (IOS) store.set('lumen:kbh', String(kb));
       } else if (!guessT) root.style.removeProperty('--app-h');
       if (!$('#room').hidden && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0);
@@ -1971,6 +1973,7 @@
     const ci = $('#chatInput');
     ci.addEventListener('focus', () => {
       root.classList.add('kb-open');
+      scrollChat(true);
       if (IOS && !kbUp && !zoomed()) {
         // too big a guess only leaves a gap under the box for a moment; too small lets Safari slide the page
         const kb = +store.get('lumen:kbh', 0) || Math.round(fullH * 0.47);
