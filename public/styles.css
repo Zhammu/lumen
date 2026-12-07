@@ -895,7 +895,14 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .web-keytrap { position: absolute; left: 0; bottom: 0; width: 1px; height: 1px; opacity: 0; border: 0; padding: 0; resize: none; font-size: 16px; pointer-events: none; }
 
 /* found videos: a bar under the page */
-.web-found { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-top: 1px solid var(--line); flex: none; min-height: 56px; }
+/* floats over the bottom of the page, and only once a video is found (the page never resizes for it) */
+.web-dock {
+  position: absolute; left: 0; right: 0; bottom: 0; z-index: 2; display: none;
+  background: var(--raised); border-top: 1px solid var(--line); box-shadow: 0 -8px 24px rgba(0, 0, 0, 0.35);
+}
+#webwin.has-find .web-dock { display: block; animation: dockIn 0.28s var(--ease); }
+@keyframes dockIn { from { transform: translateY(100%); } }
+.web-found { display: flex; align-items: center; gap: 10px; padding: 8px 10px; min-height: 56px; }
 .web-found-info { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-align: left; padding: 4px 8px; border-radius: 10px; transition: background 0.15s; }
 #webwin.has-find .web-found-info:hover { background: var(--hover); }
 .wf-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--fg-3); flex: none; }
@@ -908,7 +915,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 #webwin.list-open .wf-chev { transform: rotate(180deg); }
 .web-found .btn { height: 38px; padding: 0 18px; border-radius: 19px; flex: none; }
 .web-found .btn:disabled { opacity: 0.6; }
-.web-list { max-height: min(40%, 300px); overflow-y: auto; border-top: 1px solid var(--line); padding: 6px; flex: none; }
+.web-list { max-height: min(40vh, 300px); overflow-y: auto; border-top: 1px solid var(--line); padding: 6px; }
 .wl-item { width: 100%; display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 10px; text-align: left; transition: background 0.15s; }
 .wl-item:hover { background: var(--hover); }
 .wl-item.dim { opacity: 0.55; }

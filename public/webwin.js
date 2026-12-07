@@ -299,10 +299,7 @@
     } else if (b) {
       title.textContent = real.length > 1 ? `${real.length} videos found` : 'Video found';
       sub.textContent = [b.label, b.duration ? fmt(b.duration) : '', b.playing ? 'playing on the page' : ''].filter(Boolean).join(' · ');
-    } else {
-      title.textContent = state.loading ? 'Loading the page…' : 'Looking for videos';
-      sub.textContent = 'Start the video on the page and it shows up here';
-    }
+    } else if (listOpen) toggleList(); // nothing found: the bar (and its list) is hidden
     const play = $('#wPlay');
     play.hidden = !(b || yt);
     play.disabled = picking;
