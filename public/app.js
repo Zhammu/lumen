@@ -113,7 +113,9 @@
     const gate = $('#gate');
     $('#gateCode').textContent = code;
     openSheet(gate);
-    fetch('/api/room/' + code).then((r) => r.json()).then((r) => {
+    // with this tab's id: after a reload the server holds off on "left" while we're on this card
+    let tab = ''; try { tab = sessionStorage.getItem('lumen:cid') || ''; } catch {}
+    fetch('/api/room/' + code + (tab ? '?cid=' + encodeURIComponent(tab) : '')).then((r) => r.json()).then((r) => {
       $('#gateInfo').textContent = r.members ? `${r.members} ${r.members === 1 ? 'person is' : 'people are'} watching right now.` : 'Join to watch in sync.';
     }).catch(() => {});
     // the click (on Join, or on Save in the profile sheet) is the user gesture that allows audio autoplay
@@ -307,6 +309,20 @@
     };
   }
   let reconnectTimer;
+  // Closing the tab, going back or opening Home: say goodbye so the room shows "left" right away
+  // (a socket that just drops, like a phone in the background, gets time to come back).
+  // pagehide, not visibilitychange: switching apps only hides the page.
+  window.addEventListener('pagehide', () => {
+    if (!code || !ws) return;
+    const sock = ws;
+    ws = null; // no reconnect from this page
+    clearTimeout(reconnectTimer);
+    try { if (sock.readyState === 1) sock.send(JSON.stringify({ t: 'bye' })); sock.close(1000, 'bye'); } catch {}
+  });
+  // Back from the browser's back/forward cache: join again.
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted && code && !ws) { reconnectDelay = 500; connect(); }
+  });
   // Phones freeze background tabs; reconnect right away when the page comes back.
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible' || !code || !ws) return;

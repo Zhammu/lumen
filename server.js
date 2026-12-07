@@ -114,6 +114,8 @@ function commitState(room, member, action, patch) {
 }
 
 const MAX_QUEUE = 50;
+const LEAVE_GRACE = 20000; // a dropped socket (phone in the background) may come back
+const BYE_GRACE = 2000; // a closed or left page: just long enough for a reload to reach the join card
 const sendQueue = (room) => broadcast(room, { t: 'queue', queue: room.queue });
 
 // Start a YouTube video for the room: a pick, a video from the queue, or the next one when a
@@ -251,6 +253,10 @@ const server = http.createServer(async (req, res) => {
   if (p.startsWith('/api/room/')) {
     const code = p.slice(10).toUpperCase();
     const room = rooms.get(code);
+    // A reloaded room page is back on the join card: the goodbye it sent was a reload, so give
+    // the usual time to rejoin quietly before "left".
+    const back = room && room.leaving.get(url.searchParams.get('cid') || '');
+    if (back) { clearTimeout(back.timer); back.timer = setTimeout(back.announce, LEAVE_GRACE); }
     return json(res, 200, { exists: !!room, members: room ? room.members.size : 0 });
   }
   if (p === '/api/search') {
@@ -369,6 +375,9 @@ wss.on('connection', (ws) => {
     const num = (v, d = 0) => (Number.isFinite(+v) ? Math.max(0, +v) : d);
 
     switch (m.t) {
+      // The page is being closed or left on purpose (not a phone dropping the socket in the
+      // background): announce "left" right away instead of waiting for a reconnect.
+      case 'bye': me.bye = true; break;
       case 'play': {
         if (!st.videoId) return;
         room.autoStart = false;
@@ -530,19 +539,20 @@ wss.on('connection', (ws) => {
     }
   });
 
-  ws.on('close', () => {
+  ws.on('close', (closeCode) => {
     if (!room || !me) return;
     if (room.members.get(me.id) !== me) return; // replaced by a newer connection of the same client
+    // 1001 "going away": the browser closed the tab or left the page, even if our goodbye didn't make it
+    if (closeCode === 1001) me.bye = true;
     room.members.delete(me.id);
     broadcast(room, { t: 'members', members: memberList(room) });
     if (room.state.kind === 'local') { broadcast(room, { t: 'ready', ids: readyList(room) }); checkReady(room); }
     // Only announce "left" if they don't come back shortly (e.g. a phone switching apps).
-    const gone = me;
-    const timer = setTimeout(() => {
-      room.leaving.delete(gone.id);
-      sys(room, `${gone.name} left`);
-    }, 20000);
-    room.leaving.set(gone.id, { color: gone.color, timer });
+    // A page that said goodbye gets only a moment, just enough for a reload to come back
+    // without a "left" / "joined" pair.
+    const gone = me, r = room;
+    const announce = () => { r.leaving.delete(gone.id); sys(r, `${gone.name} left`); };
+    room.leaving.set(gone.id, { color: gone.color, announce, timer: setTimeout(announce, gone.bye ? BYE_GRACE : LEAVE_GRACE) });
     if (room.members.size === 0) room.emptySince = now();
   });
 });
