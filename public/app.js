@@ -1885,6 +1885,30 @@
   // ---------------- chat ----------------
   let lastMsg = null;
   function nearBottom() { const m = $('#messages'); return m.scrollHeight - m.scrollTop - m.clientHeight < 120; }
+  // ---------------- phone keyboard ----------------
+  // iPhones slide the whole page up to show the box being typed in, pushing the video off the
+  // top. Instead the room is sized to what's left above the keyboard and kept at the top: the
+  // video stays where it is and only the chat gets shorter.
+  (() => {
+    const vv = window.visualViewport;
+    if (!vv || !TOUCH) return;
+    const root = document.documentElement;
+    let raf = 0;
+    const fit = () => {
+      raf = 0;
+      if (Math.abs(vv.scale - 1) > 0.01) { root.style.removeProperty('--app-h'); return; } // pinch-zoomed: leave it be
+      root.style.setProperty('--app-h', Math.round(vv.height) + 'px');
+      if (!$('#room').hidden && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0);
+    };
+    const soon = () => { if (!raf) raf = requestAnimationFrame(fit); };
+    vv.addEventListener('resize', soon);
+    vv.addEventListener('scroll', soon);
+    fit();
+    const ci = $('#chatInput');
+    ci.addEventListener('focus', () => { root.classList.add('kb-open'); setTimeout(() => scrollChat(true), 350); });
+    ci.addEventListener('blur', () => root.classList.remove('kb-open'));
+  })();
+
   function scrollChat(force) {
     const m = $('#messages');
     if (force) m.scrollTop = m.scrollHeight;

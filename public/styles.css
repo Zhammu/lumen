@@ -174,7 +174,8 @@ input:not([type='range']):focus { border-color: #1c62b9; }
    player on the left, live chat on the right
    ============================================================ */
 .room {
-  height: 100%; height: 100dvh;
+  /* --app-h: the height above a phone's keyboard (set from script), so the chat shrinks and the video stays put */
+  height: 100%; height: 100dvh; height: var(--app-h, 100dvh);
   display: grid;
   grid-template-columns: minmax(0, 1fr) 402px;
   grid-template-rows: 56px minmax(0, 1fr);
@@ -289,7 +290,8 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   background: var(--bg-2);
 }
 /* "Change video": the same circles over the video, which keeps playing underneath */
-.empty.over { z-index: 6; background: rgba(15, 15, 15, 0.78); animation: overIn 0.2s var(--ease); }
+/* a light blur only while it's open (never left on the page) */
+.empty.over { z-index: 6; background: rgba(15, 15, 15, 0.55); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); animation: overIn 0.2s var(--ease); }
 @keyframes overIn { from { opacity: 0; } }
 .empty-close {
   position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 50%; display: none; place-items: center;
@@ -868,6 +870,9 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   .react-bar button { height: 32px; font-size: 17px; }
   .toast { left: 50%; transform: translate(-50%, 20px); bottom: max(20px, env(safe-area-inset-bottom)); text-align: center; }
   .toast.show { transform: translate(-50%, 0); }
+  /* typing on a phone: the video keeps its size and place; the chat gets the rest */
+  .kb-open .frame { width: 100%; }
+  .kb-open .react-bar, .kb-open .upnext { display: none; }
 }
 @media (max-width: 520px) {
   .brand.small .wordmark { display: none; }
