@@ -211,7 +211,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
      empty state scrolled it), which shifted the video and the music view up */
   border-radius: 12px; overflow: hidden; overflow: clip;
   background: #000;
-  /* "ambient mode": a soft glow in the video's colors (a static shadow, painted once) */
+  /* "ambient mode": a soft glow in the colours on screen now (set from script about once a second; the transition fades each change in) */
   box-shadow: 0 0 90px -10px rgba(var(--amb-rgb, 60, 60, 60), 0.35);
   transition: box-shadow 1.2s var(--ease);
 }
@@ -772,6 +772,7 @@ input:not([type='range']):focus { border-color: #1c62b9; }
     0 2.6cqw 5cqw -1.4cqw rgba(0, 0, 0, 0.9),
     0 0 0 0.35cqw rgba(255, 255, 255, 0.05),
     0 0 10cqw -1cqw rgba(var(--amb-rgb, 120, 120, 120), 0.45);
+  transition: box-shadow 1.2s var(--ease);
 }
 .disc {
   position: absolute; inset: 1.4%; border-radius: 50%; will-change: transform;

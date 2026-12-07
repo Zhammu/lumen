@@ -455,31 +455,86 @@
     const lf = localFor(S);
     return (lf && lf.cover) || '';
   }
-  function tintFromCover() {
-    const src = coverUrl();
-    if (!src) { document.documentElement.style.removeProperty('--amb-rgb'); return; }
+  // ---------------- ambient glow ----------------
+  // A soft glow around the frame in the colours on screen right now. Local and web videos are
+  // read straight from the playing picture. YouTube's player can't be read from the page, so
+  // its colour comes from the three frames YouTube publishes for every video (about ¼, ½ and
+  // ¾ of the way in), blended by where playback is. The colour is checked about once a second
+  // and the frame's box-shadow transition fades each change in, so it drifts rather than jumps.
+  const amb = { ctx: null, cover: null, yt: null, ytFor: '', live: true, last: null };
+  function avgColor(src) {
+    if (!amb.ctx) {
+      const c = document.createElement('canvas'); c.width = c.height = 8;
+      amb.ctx = c.getContext('2d', { willReadFrequently: true });
+    }
+    amb.ctx.drawImage(src, 0, 0, 8, 8);
+    const d = amb.ctx.getImageData(0, 0, 8, 8).data; // throws for a cross-origin picture
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let i = 0; i < d.length; i += 4) {
+      const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
+      const w = 1 + sat / 20; // colourful pixels count more than grey ones
+      r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; n += w;
+    }
+    return [r / n, g / n, b / n];
+  }
+  function setAmb(c) {
+    const root = document.documentElement.style;
+    if (!c) { amb.last = null; root.removeProperty('--amb-rgb'); return; }
+    const v = c.map((x) => Math.round(clamp(x * 1.35, 30, 255)));
+    // tiny shifts aren't worth a repaint of the big blurred shadow
+    if (amb.last && v.every((x, i) => Math.abs(x - amb.last[i]) < 6)) return;
+    amb.last = v;
+    root.setProperty('--amb-rgb', v.join(', '));
+  }
+  function loadImg(src, cb) {
     const img = new Image();
-    img.onload = () => tintFrom(img);
-    if (!src.startsWith('data:') && !src.startsWith('/')) img.crossOrigin = 'anonymous';
+    img.onload = () => cb(img);
+    if (!src.startsWith('data:') && !src.startsWith('/') && !src.startsWith('blob:')) img.crossOrigin = 'anonymous';
     img.src = src;
   }
-
-  // Pick a glow color from the thumbnail for the frame shadow.
-  function tintFrom(img) {
-    try {
-      const c = document.createElement('canvas'); c.width = c.height = 8;
-      const x = c.getContext('2d'); x.drawImage(img, 0, 0, 8, 8);
-      const d = x.getImageData(0, 0, 8, 8).data;
-      let r = 0, g = 0, b = 0, n = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        const sat = Math.max(d[i], d[i + 1], d[i + 2]) - Math.min(d[i], d[i + 1], d[i + 2]);
-        const w = 1 + sat / 20;
-        r += d[i] * w; g += d[i + 1] * w; b += d[i + 2] * w; n += w;
-      }
-      const boost = (v) => Math.round(clamp((v / n) * 1.35, 30, 255));
-      document.documentElement.style.setProperty('--amb-rgb', `${boost(r)}, ${boost(g)}, ${boost(b)}`);
-    } catch {}
+  // a new video: start from its cover, then follow the picture
+  function tintFromCover() {
+    const vid = S?.videoId, src = coverUrl();
+    amb.cover = null; amb.live = true;
+    if (!src) setAmb(null);
+    else loadImg(src, (img) => { if (S?.videoId !== vid) return; try { amb.cover = avgColor(img); } catch {} ambTick(); });
+    if (vid && kindOf() === 'yt' && amb.ytFor !== vid) {
+      amb.ytFor = vid; amb.yt = [null, null, null];
+      [1, 2, 3].forEach((n, i) => loadImg(thumb(vid, 'mq' + n), (img) => {
+        // a missing frame comes back as YouTube's small grey placeholder
+        if (amb.ytFor !== vid || img.naturalWidth <= 120) return;
+        try { amb.yt[i] = avgColor(img); } catch {}
+        ambTick();
+      }));
+    }
   }
+  function ambTick() {
+    if (!S?.videoId) return;
+    const kind = kindOf();
+    if (kind !== 'yt' && player === hv && amb.live) {
+      const v = $('#hv');
+      if (v.videoWidth && v.readyState >= 2) {
+        try { return setAmb(avgColor(v)); } catch { amb.live = false; } // a cross-origin stream can't be read
+      }
+    }
+    if (kind === 'yt' && amb.yt) {
+      const pts = amb.yt.map((c, i) => c && [(i + 1) / 4, c]).filter(Boolean);
+      let dur = 0;
+      try { dur = (playerReady && player.getDuration()) || S.media?.duration || 0; } catch {}
+      if (pts.length && dur > 0) {
+        const p = clamp(expectedPos() / dur, 0, 1);
+        let c = pts[0][1];
+        for (let i = 0; i < pts.length; i++) {
+          const [t, col] = pts[i], next = pts[i + 1];
+          if (p >= t) c = col;
+          if (next && p > t && p < next[0]) { const f = (p - t) / (next[0] - t); c = col.map((x, j) => x + (next[1][j] - x) * f); break; }
+        }
+        return setAmb(c);
+      }
+    }
+    if (amb.cover) setAmb(amb.cover);
+  }
+  setInterval(() => { if (!document.hidden) ambTick(); }, 900);
 
   function applyVolume() {
     if (!playerReady || !player) return;
@@ -1925,7 +1980,8 @@
     ci.addEventListener('focus', () => {
       root.classList.add('kb-open');
       if (IOS && !kbUp && !zoomed()) {
-        const kb = +store.get('lumen:kbh', 0) || Math.round(fullH * 0.42);
+        // too big a guess only leaves a gap under the box for a moment; too small lets Safari slide the page
+        const kb = +store.get('lumen:kbh', 0) || Math.round(fullH * 0.47);
         setH(Math.max(240, fullH - kb));
         clearTimeout(guessT); // no keyboard after all (a hardware one): undo the guess
         guessT = setTimeout(() => { guessT = 0; if (!kbUp) root.style.removeProperty('--app-h'); }, 1200);
