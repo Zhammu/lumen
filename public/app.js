@@ -1335,6 +1335,8 @@
       i.value = '';
       lastTyping = 0;
     };
+    // tapping send keeps the text box (and the phone keyboard) open, like a messaging app
+    $('#composer .send').addEventListener('mousedown', (e) => e.preventDefault());
     const rb = $('#reactBar');
     ['🔥', '😂', '😮', '❤️', '👏', '💀'].forEach((em) => {
       const b = document.createElement('button');

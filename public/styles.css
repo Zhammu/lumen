@@ -870,9 +870,14 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   .react-bar button { height: 32px; font-size: 17px; }
   .toast { left: 50%; transform: translate(-50%, 20px); bottom: max(20px, env(safe-area-inset-bottom)); text-align: center; }
   .toast.show { transform: translate(-50%, 0); }
-  /* typing on a phone: the video keeps its size and place; the chat gets the rest */
+  /* typing on a phone: only the video and the chat stay. The top bar, the controls,
+     reactions and Up next step aside, and the home-bar padding goes (the keyboard covers
+     it), so the newest messages and the text box get the room above the keyboard. */
+  .kb-open .room { grid-template-rows: auto minmax(0, 1fr); grid-template-areas: 'stage' 'chat'; padding-bottom: 6px; }
+  .kb-open .topbar, .kb-open .controls, .kb-open .react-bar, .kb-open .upnext { display: none; }
+  .kb-open .stage { padding-top: 6px; }
   .kb-open .frame { width: 100%; }
-  .kb-open .react-bar, .kb-open .upnext { display: none; }
+  .kb-open .chat { margin-top: 6px; }
 }
 @media (max-width: 520px) {
   .brand.small .wordmark { display: none; }
