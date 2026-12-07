@@ -65,7 +65,6 @@ function getRoom(code, create) {
       // kind: 'yt' (videoId = YouTube id) | 'local' (everyone plays their own copy of a file) | 'web' (relay stream)
       state: { videoId: null, kind: 'yt', media: null, title: '', author: '', mode: 'video', playing: false, pos: 0, at: now(), rev: 0, by: null, action: null },
       ready: new Set(), // local files: who has a matching copy
-      autoMusic: false, // music mode came from an audio file, not from someone's choice
       autoStart: false, // local files: start by itself once everyone has their copy
       queue: [], // YouTube videos up next: { qid, videoId, title, author, by }
     };
@@ -119,12 +118,9 @@ const BYE_GRACE = 2000; // a closed or left page: just long enough for a reload 
 const sendQueue = (room) => broadcast(room, { t: 'queue', queue: room.queue });
 
 // Start a YouTube video for the room: a pick, a video from the queue, or the next one when a
-// video ends (no member then). A YouTube Music link switches the room to music mode; other
-// videos keep the mode, unless music mode only came from an audio file.
+// video ends (no member then). A song from YT Music shows the record, anything else the video.
 async function startYouTube(room, member, { id, start = 0, music = false, picker }) {
-  const st = room.state;
-  const mode = music ? 'music' : room.autoMusic ? 'video' : st.mode || 'video';
-  room.autoMusic = false;
+  const mode = music ? 'music' : 'video';
   room.autoStart = false;
   commitState(room, member, 'load', { videoId: id, kind: 'yt', media: null, title: '', author: '', picker, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
   const meta = await fetchMeta(id);
@@ -397,14 +393,8 @@ wss.on('connection', (ws) => {
         break;
       }
       case 'load': {
-        // An audio file switches the room to music mode by itself; the next video switches it
-        // back. Music mode someone chose (the switch, a YouTube Music link) stays.
-        const modeFor = (audio) => {
-          if (audio) { if (st.mode !== 'music') room.autoMusic = true; return 'music'; }
-          const mode = room.autoMusic ? 'video' : st.mode || 'video';
-          room.autoMusic = false;
-          return mode;
-        };
+        // The source decides the view: an audio file shows the record, a video the video.
+        const modeFor = (audio) => (audio ? 'music' : 'video');
         if (m.kind === 'local') {
           const key = String(m.key || '');
           const name = String(m.name || '').trim().slice(0, 200);
@@ -446,7 +436,7 @@ wss.on('connection', (ws) => {
         // add a YouTube video to the end of the queue
         const id = String(m.videoId || '');
         if (!VIDEO_RE.test(id) || room.queue.length >= MAX_QUEUE) return;
-        const item = { qid: crypto.randomUUID().slice(0, 8), videoId: id, title: '', author: '', by: me.name };
+        const item = { qid: crypto.randomUUID().slice(0, 8), videoId: id, title: '', author: '', by: me.name, music: m.music === true };
         room.queue.push(item);
         sendQueue(room);
         const meta = await fetchMeta(id);
@@ -469,7 +459,7 @@ wss.on('connection', (ws) => {
         if (i < 0) return;
         const [item] = room.queue.splice(i, 1);
         sendQueue(room);
-        await startYouTube(room, me, { id: item.videoId, picker: me.name });
+        await startYouTube(room, me, { id: item.videoId, picker: me.name, music: item.music });
         break;
       }
       case 'ended': {
@@ -480,7 +470,7 @@ wss.on('connection', (ws) => {
         if (!(dur > 0) || posAt(st, now()) < dur - 3) return;
         const item = room.queue.shift();
         sendQueue(room);
-        await startYouTube(room, null, { id: item.videoId, picker: item.by });
+        await startYouTube(room, null, { id: item.videoId, picker: item.by, music: item.music });
         break;
       }
       case 'ready': {
@@ -489,13 +479,6 @@ wss.on('connection', (ws) => {
         room.ready.add(me.id);
         broadcast(room, { t: 'ready', ids: readyList(room) });
         checkReady(room);
-        break;
-      }
-      case 'mode': {
-        const mode = m.mode === 'music' ? 'music' : 'video';
-        if (st.mode === mode) return;
-        room.autoMusic = false;
-        commitState(room, me, 'mode', { mode });
         break;
       }
       case 'chat': {

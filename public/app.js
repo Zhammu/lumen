@@ -399,7 +399,7 @@
     S = { ...st };
     if (S.videoId !== prevVid || initial) onVideoChange();
     if (!initial && prevAction !== S.rev && S.by && S.by !== myName && S.action && S.action !== 'load') {
-      const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos), mode: S.mode === 'music' ? 'switched to music mode' : 'switched to video mode' }[S.action];
+      const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos) }[S.action];
       if (label) { toast(`${S.by} ${label}`); if (isFs()) showFsMsg({ sys: true, text: `${S.by} ${label}` }); } // the toast is hidden behind a fullscreen video
     }
     driftWin.length = 0; badCount = 0; holdUntil = 0;
@@ -1098,9 +1098,10 @@
     else act('play', dur && currentPos() >= dur - 0.5 ? 0 : currentPos());
   }
   function nudge(sec) { if (S?.videoId) act('seek', currentPos() + sec); }
-  // `src` is the link as typed: a music.youtube.com link switches the room to music mode.
-  function loadVideo(id, start = 0, src = '') {
-    send({ t: 'load', videoId: id, start, music: /music\.youtube\.com/i.test(src) });
+  // The source decides the view: a song picked in YT Music (or a music.youtube.com link) shows
+  // the record, anything else the video.
+  function loadVideo(id, start = 0, src = '', music = false) {
+    send({ t: 'load', videoId: id, start, music: music || /music\.youtube\.com/i.test(src) });
   }
 
   // ============================================================
@@ -1254,8 +1255,8 @@
   let webOk = null;
   function openSource(kind) {
     if (srcOpen) { srcOpen = false; renderSources(); }
-    if (kind === 'video') { setMode('video'); openBrowser('video'); }
-    else if (kind === 'music') { setMode('music'); openBrowser('music'); }
+    if (kind === 'video') openBrowser('video');
+    else if (kind === 'music') openBrowser('music');
     else if (kind === 'local') startLocal();
     else if (kind === 'web') openWeb();
   }
@@ -1311,7 +1312,7 @@
   function closeAsk() { asking = null; $('#brAsk').hidden = true; }
   function addToQueue(id) {
     if (queue.length >= 50) { toast('The queue is full'); return; }
-    send({ t: 'queue', videoId: id });
+    send({ t: 'queue', videoId: id, music: brKind === 'music' });
     toast(queue.length ? 'Added to the queue' : 'Up next');
   }
 
@@ -1362,7 +1363,6 @@
     $('#backBtn').onclick = () => nudge(-10);
     $('#fwdBtn').onclick = () => nudge(10);
     $('#fsBtn').onclick = toggleFs;
-    $('#modeBtn').onclick = toggleMode;
     // When the browser blocks playback, the tap has to land inside YouTube's own player
     // (a tap on our page can't unlock it). The overlay lets taps through to the player;
     // the page loses focus to it at that moment, so we nudge play from here too.
@@ -1641,7 +1641,7 @@
   }
 
   function playFromBrowser(id, start = 0, src = '') {
-    loadVideo(id, start, src);
+    loadVideo(id, start, src, brKind === 'music');
     closeBrowser();
     toast('Playing for everyone');
   }
@@ -1795,29 +1795,10 @@
   const reduceMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
   let discAnim = null, spinRate = 0, spinTarget = 0, spinRaf = 0, labelFor = null, musicBgFor = null;
 
-  function setMode(mode) {
-    if (!S || S.mode === mode || (mode === 'video' && !isMusic())) return;
-    S = { ...S, mode };
-    send({ t: 'mode', mode });
-    renderMode();
-  }
-
-  function toggleMode() {
-    if (!S) return;
-    const mode = isMusic() ? 'video' : 'music';
-    S = { ...S, mode };
-    send({ t: 'mode', mode });
-    renderMode();
-  }
-
   function renderMode() {
     const on = isMusic();
     const stage = $('#stage');
     stage.classList.toggle('music-mode', on);
-    const b = $('#modeBtn');
-    b.setAttribute('aria-pressed', on ? 'true' : 'false');
-    b.title = on ? 'Back to video' : 'Music mode';
-    b.setAttribute('aria-label', b.title);
     if (on) renderMusic();
     updateArm();
     updateSpin();
