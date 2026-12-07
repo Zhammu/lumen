@@ -67,6 +67,7 @@ function getRoom(code, create) {
       ready: new Set(), // local files: who has a matching copy
       autoMusic: false, // music mode came from an audio file, not from someone's choice
       autoStart: false, // local files: start by itself once everyone has their copy
+      queue: [], // YouTube videos up next: { qid, videoId, title, author, by }
     };
     rooms.set(code, room);
   }
@@ -110,6 +111,29 @@ function sys(room, text) {
 function commitState(room, member, action, patch) {
   Object.assign(room.state, patch, { rev: room.state.rev + 1, by: member ? member.name : null, action });
   broadcast(room, { t: 'state', state: room.state });
+}
+
+const MAX_QUEUE = 50;
+const sendQueue = (room) => broadcast(room, { t: 'queue', queue: room.queue });
+
+// Start a YouTube video for the room: a pick, a video from the queue, or the next one when a
+// video ends (no member then). A YouTube Music link switches the room to music mode; other
+// videos keep the mode, unless music mode only came from an audio file.
+async function startYouTube(room, member, { id, start = 0, music = false, picker }) {
+  const st = room.state;
+  const mode = music ? 'music' : room.autoMusic ? 'video' : st.mode || 'video';
+  room.autoMusic = false;
+  room.autoStart = false;
+  commitState(room, member, 'load', { videoId: id, kind: 'yt', media: null, title: '', author: '', picker, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
+  const meta = await fetchMeta(id);
+  if (room.state.videoId === id) {
+    room.state.title = meta.title;
+    room.state.author = meta.author;
+    broadcast(room, { t: 'meta', videoId: id, title: meta.title, author: meta.author });
+  }
+  room.history = [{ videoId: id, title: meta.title, author: meta.author }, ...room.history.filter((h) => h.videoId !== id)].slice(0, 12);
+  broadcast(room, { t: 'history', history: room.history });
+  sys(room, member ? `${member.name} started “${meta.title || id}”` : `Up next: “${meta.title || id}”`);
 }
 
 // ---- YouTube metadata via oEmbed (no API key needed) ----
@@ -332,6 +356,7 @@ wss.on('connection', (ws) => {
         messages: room.messages,
         history: room.history,
         ready: readyList(room),
+        queue: room.queue,
       });
       broadcast(room, { t: 'members', members: memberList(room) });
       if (wasReady) broadcast(room, { t: 'ready', ids: readyList(room) });
@@ -405,21 +430,48 @@ wss.on('connection', (ws) => {
         }
         const id = String(m.videoId || '');
         if (!VIDEO_RE.test(id)) return;
-        const start = num(m.start, 0);
-        // A YouTube Music link switches the room to music mode; other links keep the current mode.
-        let mode;
-        if (m.music === true) { mode = 'music'; room.autoMusic = false; } else mode = modeFor(false);
-        room.autoStart = false;
-        commitState(room, me, 'load', { videoId: id, kind: 'yt', media: null, title: '', author: '', picker: me.name, mode, playing: true, pos: start, at: now() + LEAD_LOAD });
+        await startYouTube(room, me, { id, start: num(m.start, 0), music: m.music === true, picker: me.name });
+        break;
+      }
+      case 'queue': {
+        // add a YouTube video to the end of the queue
+        const id = String(m.videoId || '');
+        if (!VIDEO_RE.test(id) || room.queue.length >= MAX_QUEUE) return;
+        const item = { qid: crypto.randomUUID().slice(0, 8), videoId: id, title: '', author: '', by: me.name };
+        room.queue.push(item);
+        sendQueue(room);
         const meta = await fetchMeta(id);
-        if (room.state.videoId === id) {
-          room.state.title = meta.title;
-          room.state.author = meta.author;
-          broadcast(room, { t: 'meta', videoId: id, title: meta.title, author: meta.author });
-        }
-        room.history = [{ videoId: id, title: meta.title, author: meta.author }, ...room.history.filter((h) => h.videoId !== id)].slice(0, 12);
-        broadcast(room, { t: 'history', history: room.history });
-        sys(room, `${me.name} started “${meta.title || id}”`);
+        item.title = meta.title;
+        item.author = meta.author;
+        if (room.queue.includes(item)) sendQueue(room);
+        sys(room, `${me.name} added “${meta.title || id}” to the queue`);
+        break;
+      }
+      case 'unqueue': {
+        const i = room.queue.findIndex((q) => q.qid === m.qid);
+        if (i < 0) return;
+        room.queue.splice(i, 1);
+        sendQueue(room);
+        break;
+      }
+      case 'playq': {
+        // play a queued video right now
+        const i = room.queue.findIndex((q) => q.qid === m.qid);
+        if (i < 0) return;
+        const [item] = room.queue.splice(i, 1);
+        sendQueue(room);
+        await startYouTube(room, me, { id: item.videoId, picker: me.name });
+        break;
+      }
+      case 'ended': {
+        // someone's player reached the end: the next queued video starts for everyone
+        // (the first report wins; the rest no longer match the room's video)
+        if (m.videoId !== st.videoId || !st.playing || !room.queue.length) return;
+        const dur = +m.dur;
+        if (!(dur > 0) || posAt(st, now()) < dur - 3) return;
+        const item = room.queue.shift();
+        sendQueue(room);
+        await startYouTube(room, null, { id: item.videoId, picker: item.by });
         break;
       }
       case 'ready': {

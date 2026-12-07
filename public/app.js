@@ -231,7 +231,7 @@
   let ws, me, code, myName;
   let S = null; // authoritative room state (server)
   let members = [];
-  let vidHistory = [];
+  let queue = []; // YouTube videos up next (the server's list)
   let reconnectDelay = 500;
 
   // ---- clock sync ----
@@ -324,7 +324,8 @@
         me = m.you;
         members = m.members;
         noteFaces();
-        vidHistory = m.history || [];
+        queue = m.queue || [];
+        renderQueue();
         readyIds = m.ready || [];
         $('#messages').innerHTML = '';
         lastMsg = null;
@@ -339,7 +340,7 @@
       case 'meta':
         if (S && S.videoId === m.videoId) { S.title = m.title; S.author = m.author; renderNowPlaying(); }
         break;
-      case 'history': vidHistory = m.history; renderHistory(); break;
+      case 'queue': queue = m.queue || []; renderQueue(); break;
       case 'members': members = m.members; renderMembers(); renderLocalGate(); break;
       case 'ready': readyIds = m.ids || []; renderLocalGate(); break;
       case 'chat': renderMsg(m.msg); break;
@@ -361,6 +362,7 @@
   let curRate = 1;
   let mutedNow = false, muteCheckT;
   let lastSeekAt = 0, seekLead = 0.12, calib = null, badCount = 0;
+  let endSent = ''; // "videoId:rev" of the end we already reported
   const driftWin = [];
   let driftShown = 0;
   let wantPlaySince = 0, autoplayBlocked = false;
@@ -403,7 +405,8 @@
   function onVideoChange() {
     const vid = S?.videoId;
     const kind = kindOf();
-    $('#empty').hidden = !!vid;
+    srcOpen = false; // a new video closes the "change video" circles
+    renderSources();
     $('#frame').scrollTop = 0; // older browsers without overflow: clip
     $('#frame').classList.toggle('has-video', !!vid);
     $('#frame').dataset.kind = vid ? kind : '';
@@ -743,6 +746,11 @@
     const dur = player.getDuration() || 0;
     const exp = expectedPos();
     const ended = dur > 0 && exp >= dur - 0.25;
+    // The end of the video: tell the server once, so the next queued video starts for everyone.
+    if (ended && S.playing && queue.length && endSent !== S.videoId + ':' + S.rev) {
+      endSent = S.videoId + ':' + S.rev;
+      send({ t: 'ended', videoId: S.videoId, dur });
+    }
     const scheduled = S.playing && serverNow() < S.at;
     const wantPlay = S.playing && !scheduled && !ended;
     const cur = playerTime();
@@ -1132,7 +1140,7 @@
   // ============================================================
   let webOk = null;
   function openSource(kind) {
-    if (!$('#picker').hidden) closeSheet($('#picker'));
+    if (srcOpen) { srcOpen = false; renderSources(); }
     if (kind === 'video') { setMode('video'); openBrowser('video'); }
     else if (kind === 'music') { setMode('music'); openBrowser('music'); }
     else if (kind === 'local') startLocal();
@@ -1142,6 +1150,87 @@
     if (webOk === null) { try { webOk = (await (await fetch('/api/web')).json()).available; } catch { webOk = false; } }
     if (!webOk) { toast('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.'); return; }
     WebWin.open();
+  }
+
+  // "Change video" shows the four circles over the video, which keeps playing underneath.
+  let srcOpen = false;
+  function renderSources() {
+    const vid = S?.videoId;
+    const e = $('#empty');
+    e.hidden = !!vid && !srcOpen;
+    e.classList.toggle('over', !!vid);
+    $('#browseBtn').classList.toggle('on', !!vid && srcOpen);
+  }
+  function toggleSources() {
+    if (!S?.videoId) {
+      // nothing on yet: the circles are already there, so point at them
+      const e = $('#empty');
+      e.classList.remove('nudge'); void e.offsetWidth; e.classList.add('nudge');
+      return;
+    }
+    srcOpen = !srcOpen;
+    renderSources();
+  }
+
+  // ============================================================
+  // QUEUE — YouTube videos waiting their turn
+  // ============================================================
+  // Is something on (playing or paused, not finished)? Then a new pick asks: play now, or queue it?
+  function hasCurrent() {
+    if (!S?.videoId) return false;
+    const d = playerReady && loadedVid === S.videoId ? player.getDuration() || 0 : S.media?.duration || 0;
+    return !(d > 0 && expectedPos() >= d - 0.5);
+  }
+  let asking = null; // { id, start, src } while "Play now / Add to queue" is open
+  function chooseVideo(id, start = 0, src = '', title = '') {
+    if (!hasCurrent()) { playFromBrowser(id, start, src); return; }
+    asking = { id, start, src };
+    $('#brAskImg').src = thumb(id, 'mqdefault');
+    $('#brAskTitle').textContent = title || 'This video';
+    if (!title) {
+      fetch('/api/meta?id=' + id).then((r) => r.json()).then((m) => {
+        if (asking && asking.id === id && m.title) $('#brAskTitle').textContent = m.title;
+      }).catch(() => {});
+    }
+    $('#brAsk').hidden = false;
+    $('#brAskPlay').focus({ preventScroll: true });
+  }
+  function closeAsk() { asking = null; $('#brAsk').hidden = true; }
+  function addToQueue(id) {
+    if (queue.length >= 50) { toast('The queue is full'); return; }
+    send({ t: 'queue', videoId: id });
+    toast(queue.length ? 'Added to the queue' : 'Up next');
+  }
+
+  function renderQueue() {
+    const list = $('#unList');
+    $('#upNext').hidden = !queue.length;
+    $('#unCount').textContent = queue.length > 1 ? `${queue.length} videos` : '';
+    list.innerHTML = '';
+    queue.forEach((q) => {
+      const row = document.createElement('div');
+      row.className = 'un-item';
+      const img = document.createElement('img');
+      img.src = thumb(q.videoId, 'mqdefault'); img.alt = ''; img.loading = 'lazy';
+      const txt = document.createElement('div');
+      txt.className = 'un-text';
+      const b = document.createElement('b'); b.textContent = q.title || 'Loading…';
+      const sm = document.createElement('small');
+      sm.textContent = [q.author, `added by ${q.by === myName ? 'you' : q.by}`].filter(Boolean).join(' · ');
+      txt.append(b, sm);
+      row.append(img, txt,
+        unBtn('Play now', '<path d="M8 5.5v13l10.5-6.5z" fill="currentColor" stroke="none" />', () => send({ t: 'playq', qid: q.qid })),
+        unBtn('Remove', '<path d="M6 6l12 12M18 6 6 18" />', () => send({ t: 'unqueue', qid: q.qid })));
+      list.append(row);
+    });
+  }
+  function unBtn(label, svg, fn) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'un-btn'; b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = `<svg viewBox="0 0 24 24">${svg}</svg>`;
+    b.onclick = fn;
+    return b;
   }
 
   // ============================================================
@@ -1192,12 +1281,18 @@
     bindScrubber();
 
     // YouTube browser
-    $('#browseBtn').onclick = () => openBrowser();
+    $('#browseBtn').onclick = toggleSources;
+    $('#emptyClose').onclick = () => { srcOpen = false; renderSources(); };
+    // a tap beside the circles closes them (only when they cover a video)
+    $('#empty').onclick = (e) => { if (e.target.id === 'empty' && srcOpen) { srcOpen = false; renderSources(); } };
+    $('#brAskPlay').onclick = () => { const a = asking; closeAsk(); if (a) playFromBrowser(a.id, a.start, a.src); };
+    $('#brAskQueue').onclick = () => { const a = asking; closeAsk(); if (a) addToQueue(a.id); };
+    $('#brAskCancel').onclick = closeAsk;
+    $('#brAsk').onclick = (e) => { if (e.target.id === 'brAsk') closeAsk(); };
     $('#srcVideo').onclick = () => openSource('video');
     $('#srcMusic').onclick = () => openSource('music');
     $('#srcLocal').onclick = () => openSource('local');
     $('#srcWeb').onclick = () => openSource('web');
-    document.querySelectorAll('#picker [data-src]').forEach((b) => { b.onclick = () => openSource(b.dataset.src); });
     $('#lgPick').onclick = pickMyCopy;
     $('#lgStart').onclick = () => act('play', S?.pos || 0);
     // the page's own player can be started by a tap on our "tap to start" overlay
@@ -1221,40 +1316,10 @@
       clearTimeout(brTimer);
       const v = $('#brInput').value;
       const id = parseVideoId(v);
-      if (id) playFromBrowser(id, parseStart(v), v);
+      if (id) chooseVideo(id, parseStart(v), v);
       else { runSearch(v); $('#brInput').blur(); }
     };
 
-    // video picker
-    $('#videoBtn').onclick = openPicker;
-    $('#pickerClose').onclick = () => closeSheet($('#picker'));
-    $('#picker').onclick = (e) => { if (e.target.id === 'picker') closeSheet($('#picker')); };
-    let previewId = null, previewStart = 0, previewSrc = '';
-    $('#pickerInput').oninput = (e) => {
-      previewSrc = e.target.value;
-      const id = parseVideoId(e.target.value);
-      previewStart = parseStart(e.target.value);
-      $('#pickerPlay').disabled = !id;
-      if (id === previewId) return;
-      previewId = id;
-      $('#preview').hidden = !id;
-      if (!id) return;
-      $('#previewImg').src = thumb(id, 'mqdefault');
-      $('#previewTitle').textContent = 'Loading…';
-      $('#previewAuthor').textContent = '';
-      fetch('/api/meta?id=' + id).then((r) => r.json()).then((m) => {
-        if (previewId !== id) return;
-        $('#previewTitle').textContent = m.title || 'YouTube video';
-        $('#previewAuthor').textContent = m.author || id;
-      }).catch(() => {});
-    };
-    const submitPicker = () => {
-      if (!previewId) return;
-      loadVideo(previewId, previewStart, previewSrc);
-      closeSheet($('#picker'));
-    };
-    $('#pickerForm').onsubmit = (e) => { e.preventDefault(); submitPicker(); };
-    $('#pickerPlay').onclick = submitPicker;
 
     // chat
     let lastTyping = 0;
@@ -1282,8 +1347,8 @@
     document.addEventListener('keydown', (e) => {
       if (e.target.closest('input, textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
       if (WebWin.isOpen()) return; // keys go to the web page
-      if (!$('#picker').hidden) { if (e.key === 'Escape') closeSheet($('#picker')); return; }
-      if (!$('#browser').hidden) { if (e.key === 'Escape') closeBrowser(); return; }
+      if (!$('#browser').hidden) { if (e.key === 'Escape') { if (asking) closeAsk(); else closeBrowser(); } return; }
+      if (srcOpen && e.key === 'Escape') { srcOpen = false; renderSources(); return; }
       if (e.key === 'Escape' && document.body.classList.contains('pseudo-fs')) { toggleFs(); return; }
       if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
       else if (e.key === 'ArrowLeft' || e.key === 'j') nudge(e.key === 'j' ? -10 : -5);
@@ -1402,7 +1467,7 @@
     openSheet($('#browser'));
     if (!brQuery) runSearch(feeds[0][1], chips.children[0]);
   }
-  function closeBrowser() { closeSheet($('#browser')); }
+  function closeBrowser() { closeAsk(); closeSheet($('#browser')); }
 
   function setChip(btn) {
     [...$('#brChips').children].forEach((c) => c.classList.toggle('on', c === btn));
@@ -1454,7 +1519,7 @@
       const m = document.createElement('div'); m.className = 'vmeta';
       m.textContent = [v.channel, v.views, v.age].filter(Boolean).join(' · ');
       card.append(th, t, m);
-      card.onclick = () => playFromBrowser(v.id);
+      card.onclick = () => chooseVideo(v.id, 0, '', v.title);
       grid.append(card);
     });
   }
@@ -1479,39 +1544,16 @@
       b.type = 'button'; b.className = 'br-link';
       const img = document.createElement('img'); img.src = thumb(id, 'mqdefault'); img.alt = '';
       const txt = document.createElement('div');
-      txt.innerHTML = '<b>Play this link for everyone</b><div class="vmeta"></div>';
+      txt.innerHTML = '<b>Play this link</b><div class="vmeta"></div>';
       txt.querySelector('.vmeta').textContent = v.trim();
       b.append(img, txt);
-      b.onclick = () => playFromBrowser(id, start);
+      b.onclick = () => chooseVideo(id, start, v.trim());
       grid.append(b);
       setChip(null);
       brQuery = '';
       return;
     }
     if (v.trim().length >= 2) brTimer = setTimeout(() => runSearch(v), 550);
-  }
-
-  function openPicker() {
-    $('#pickerInput').value = '';
-    $('#preview').hidden = true;
-    $('#pickerPlay').disabled = true;
-    renderHistory();
-    openSheet($('#picker'));
-    setTimeout(() => $('#pickerInput').focus(), 200);
-  }
-  function renderHistory() {
-    const wrap = $('#historyWrap'), list = $('#historyList');
-    wrap.hidden = !vidHistory.length;
-    list.innerHTML = '';
-    vidHistory.forEach((h) => {
-      const b = document.createElement('button');
-      b.className = 'h-item';
-      const img = document.createElement('img'); img.src = thumb(h.videoId, 'mqdefault'); img.alt = '';
-      const sp = document.createElement('span'); sp.textContent = h.title || h.videoId;
-      b.append(img, sp);
-      b.onclick = () => { loadVideo(h.videoId); closeSheet($('#picker')); };
-      list.append(b);
-    });
   }
 
   // ---------------- scrubber ----------------

@@ -85,6 +85,7 @@ svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width:
 .pill.accent { background: var(--fg); color: var(--bg); }
 .pill.accent:hover { background: #d9d9d9; }
 .pill.accent svg { stroke-width: 2.4; }
+.pill.on { background: var(--press); }
 
 /* ---------------- fields ---------------- */
 .field { display: grid; gap: 8px; }
@@ -287,6 +288,19 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   position: absolute; inset: 0; z-index: 3; display: flex; align-items: center; justify-content: center; gap: clamp(28px, 7cqw, 64px); padding: 16px;
   background: var(--bg-2);
 }
+/* "Change video": the same circles over the video, which keeps playing underneath */
+.empty.over { z-index: 6; background: rgba(15, 15, 15, 0.78); animation: overIn 0.2s var(--ease); }
+@keyframes overIn { from { opacity: 0; } }
+.empty-close {
+  position: absolute; top: 10px; right: 10px; width: 36px; height: 36px; border-radius: 50%; display: none; place-items: center;
+  color: #fff; transition: background 0.15s;
+}
+.empty-close:hover { background: var(--hover); }
+.empty-close svg { width: 20px; height: 20px; }
+.empty.over .empty-close { display: grid; }
+/* the button was pressed with nothing on: the circles give a small bounce */
+.empty.nudge .src-orb { animation: orbNudge 0.45s var(--spring); }
+@keyframes orbNudge { 40% { transform: scale(1.1); } }
 .tap-orb {
   width: 60px; height: 60px; border-radius: 50%; display: grid; place-items: center; background: var(--accent);
 }
@@ -423,6 +437,27 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .np-text { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .np-title { font-size: 18px; font-weight: 700; line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .np-sub { font-size: 13px; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* up next: the queued YouTube videos, under the title */
+.upnext { width: 100%; max-width: calc((100dvh - 200px) * 16 / 9); margin: 4px auto 0; }
+.un-head { display: flex; align-items: baseline; gap: 8px; padding: 0 4px 6px; font-size: 15px; font-weight: 700; }
+.un-head small { font-size: 12px; font-weight: 400; color: var(--fg-2); }
+.un-list { display: flex; flex-direction: column; gap: 2px; max-height: 40vh; overflow-y: auto; scrollbar-width: thin; scrollbar-color: #3f3f3f transparent; }
+.un-item { display: flex; align-items: center; gap: 12px; padding: 6px 4px; border-radius: 10px; animation: msgIn 0.25s var(--ease) backwards; }
+.un-item:hover { background: var(--hover); }
+.un-item img { width: 96px; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 6px; flex: none; background: var(--surface); }
+.un-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.un-text b { font-size: 14px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.un-text small { font-size: 12px; color: var(--fg-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.un-btn { width: 36px; height: 36px; border-radius: 50%; display: grid; place-items: center; flex: none; color: var(--fg); transition: background 0.15s; }
+.un-btn:hover { background: var(--press); }
+.un-btn svg { width: 18px; height: 18px; }
+.stage.fs .upnext { display: none; }
+@media (max-width: 600px) {
+  .un-item img { width: 80px; }
+  .un-list { max-height: 112px; } /* two rows, then it scrolls: the chat keeps its room */
+  .un-head { padding-bottom: 2px; }
+}
 
 /* Fullscreen (real, or the iPhone stand-in): the video fills the screen and the
    controls float over its bottom edge on a dark gradient, hiding while it plays. */
@@ -643,6 +678,19 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .vcard.skel .vthumb { border-radius: 12px; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 .br-note { grid-column: 1 / -1; text-align: center; color: var(--fg-2); padding: 48px 12px; line-height: 1.5; }
+/* "Play now / Add to queue" when something is already on */
+.br-ask { position: absolute; inset: 0; z-index: 5; display: grid; place-items: center; padding: 20px; background: rgba(0, 0, 0, 0.6); }
+.br-ask[hidden] { display: none; }
+.br-ask-card {
+  width: min(360px, 100%); display: flex; flex-direction: column; gap: 12px; padding: 16px; border-radius: 12px;
+  background: var(--raised); border: 1px solid var(--line); box-shadow: 0 8px 40px rgba(0, 0, 0, 0.6);
+}
+.br-ask-card img { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; border-radius: 8px; background: var(--surface); }
+.br-ask-card b { font-weight: 500; font-size: 15px; line-height: 1.35; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.br-ask-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.br-ask-btns .btn { height: 40px; border-radius: 20px; justify-content: center; }
+.br-ask-cancel { align-self: center; font-size: 13px; color: var(--fg-2); padding: 4px 10px; border-radius: 8px; }
+.br-ask-cancel:hover { color: var(--fg); background: var(--hover); }
 .br-link {
   grid-column: 1 / -1; display: flex; align-items: center; gap: 16px; padding: 8px; border-radius: 12px; text-align: left;
   background: var(--bg-2); border: 1px solid var(--line); transition: background 0.15s;

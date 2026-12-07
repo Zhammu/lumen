@@ -53,15 +53,10 @@
           <span class="hide-sm">Invite</span>
         </button>
         <div class="avatars pill" id="avatars" title=""></div>
-        <button class="pill" id="browseBtn" title="Browse YouTube">
+        <button class="pill" id="browseBtn" title="Change video" aria-label="Change video">
           <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="4" /><path d="M10.5 9.5v5l4-2.5z" fill="currentColor" stroke="none" /></svg>
-          <span class="hide-sm">Browse</span>
+          <span class="hide-sm">Change video</span>
         </button>
-        <button class="pill accent" id="videoBtn" title="Paste a link">
-          <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" /></svg>
-          <span class="hide-sm">Video</span>
-        </button>
-        <button class="profile-pill" type="button" data-profile aria-label="Your profile"><span class="pf-av"></span><span class="pf-name hide-sm"></span></button>
       </div>
     </header>
 
@@ -106,6 +101,7 @@
         <div class="shield" id="shield"></div>
 
         <div class="empty" id="empty">
+          <button class="empty-close" id="emptyClose" type="button" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
           <button class="src-btn" id="srcVideo" type="button">
             <span class="src-orb yt"><svg viewBox="0 0 24 24"><rect x="2.5" y="5.5" width="19" height="13" rx="4" fill="#fff" /><path d="M10 9v6l5.2-3z" fill="#fcad2c" /></svg></span>
             <span class="src-label">YouTube</span>
@@ -188,6 +184,12 @@
 
       <div class="nowplaying" id="nowPlaying"></div>
 
+      <!-- YouTube videos waiting their turn -->
+      <div class="upnext" id="upNext" hidden>
+        <div class="un-head"><span>Up next</span><small id="unCount"></small></div>
+        <div class="un-list" id="unList"></div>
+      </div>
+
       <!-- fullscreen only: reactions rise on the left, chat messages pop in on the right -->
       <div class="fs-fx" aria-hidden="true">
         <div class="fs-reacts" id="fsReacts"></div>
@@ -246,36 +248,6 @@
     </form>
   </div>
 
-  <!-- ================= VIDEO PICKER ================= -->
-  <div class="scrim" id="picker" hidden>
-    <div class="sheet pop wide">
-      <button class="close" id="pickerClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
-      <span class="eyebrow">Change video</span>
-      <h2>What are we watching?</h2>
-      <div class="src-row">
-        <button class="chip" type="button" data-src="video">YouTube</button>
-        <button class="chip" type="button" data-src="music">YT Music</button>
-        <button class="chip" type="button" data-src="local">Local file</button>
-        <button class="chip" type="button" data-src="web">Web</button>
-      </div>
-      <form class="url-form" id="pickerForm" autocomplete="off">
-        <input id="pickerInput" placeholder="Paste a YouTube link or video ID" />
-      </form>
-      <div class="preview" id="preview" hidden>
-        <img id="previewImg" alt="" />
-        <div class="preview-meta">
-          <b id="previewTitle">Loading…</b>
-          <span id="previewAuthor"></span>
-        </div>
-      </div>
-      <button class="btn primary big" id="pickerPlay" disabled>Play for everyone</button>
-      <div class="history" id="historyWrap" hidden>
-        <span class="eyebrow">Played in this room</span>
-        <div class="history-list" id="historyList"></div>
-      </div>
-    </div>
-  </div>
-
   <!-- ================= YOUTUBE BROWSER (floating window) ================= -->
   <div class="scrim br-scrim" id="browser" hidden>
     <div class="browser pop" role="dialog" aria-label="Browse YouTube">
@@ -289,6 +261,17 @@
       <div class="br-chips" id="brChips"></div>
       <div class="br-body" id="brBody">
         <div class="br-grid" id="brGrid"></div>
+      </div>
+      <div class="br-ask" id="brAsk" hidden>
+        <div class="br-ask-card pop">
+          <img id="brAskImg" alt="" />
+          <b id="brAskTitle"></b>
+          <div class="br-ask-btns">
+            <button class="btn primary" id="brAskPlay" type="button">Play now</button>
+            <button class="btn" id="brAskQueue" type="button">Add to queue</button>
+          </div>
+          <button class="br-ask-cancel" id="brAskCancel" type="button">Cancel</button>
+        </div>
       </div>
     </div>
   </div>
