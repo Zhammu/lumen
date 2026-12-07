@@ -378,8 +378,13 @@ input:not([type='range']):focus { border-color: #1c62b9; }
   width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; color: var(--fg);
   transition: background 0.15s, transform 0.15s;
 }
-.ctl:hover { background: var(--hover); }
-.ctl:active { background: var(--press); transform: scale(0.92); }
+/* Hover and the press-shrink only with a real mouse: on iPhone the hover circle sticks after a
+   tap, and the scaled layer is redrawn blurry and nudged up while the finger is down. */
+@media (hover: hover) {
+  .ctl:hover { background: var(--hover); }
+  .ctl:active { transform: scale(0.92); }
+}
+.ctl:active { background: var(--press); }
 .ctl svg { width: 24px; height: 24px; }
 .ctl svg text { font-family: var(--sans); font-size: 6.4px; font-weight: 700; stroke: none; fill: currentColor; }
 .ctl.play { position: relative; width: 44px; height: 44px; }
@@ -422,8 +427,8 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .vol input::-webkit-slider-thumb { -webkit-appearance: none; width: 12px; height: 12px; border-radius: 50%; background: #fff; }
 .vol input::-moz-range-thumb { width: 12px; height: 12px; border: 0; border-radius: 50%; background: #fff; }
 #muteBtn .x { opacity: 0; }
-#muteBtn.muted .x { opacity: 1; }
-#muteBtn.muted .w1, #muteBtn.muted .w2, #muteBtn.low .w2 { opacity: 0; }
+#muteBtn.is-muted .x { opacity: 1; }
+#muteBtn.is-muted .w1, #muteBtn.is-muted .w2, #muteBtn.is-low .w2 { opacity: 0; }
 #muteBtn path { transition: opacity 0.15s; }
 
 /* title + "channel" row, like the text under a YouTube video */

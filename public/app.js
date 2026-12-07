@@ -1667,8 +1667,8 @@
     range.value = muted ? 0 : v;
     range.style.setProperty('--v', (muted ? 0 : v) + '%');
     const btn = $('#muteBtn');
-    btn.classList.toggle('muted', muted || v === 0);
-    btn.classList.toggle('low', !muted && v > 0 && v < 50);
+    btn.classList.toggle('is-muted', muted || v === 0);
+    btn.classList.toggle('is-low', !muted && v > 0 && v < 50);
     store.set('lumen:muted', muted ? '1' : '0');
   }
 
