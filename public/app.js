@@ -1891,24 +1891,48 @@
   // iPhones slide the whole page up to show the box being typed in, pushing the video off the
   // top. Instead the room is sized to what's left above the keyboard and kept at the top: the
   // video stays where it is and only the chat gets shorter.
+  // Safari decides to slide the page the moment the keyboard starts coming up, so waiting for
+  // the keyboard's real height is too late (the page bounces down and back). On focus the room
+  // is already sized for the keyboard (its height from last time, or a typical one): the chat
+  // box sits above it before it arrives and nothing has to move.
   (() => {
     const vv = window.visualViewport;
     if (!vv || !TOUCH) return;
     const root = document.documentElement;
-    let raf = 0;
+    const IOS = /iP(hone|ad|od)/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+    const typing = () => { const a = document.activeElement; return !!a && a.matches('input:not([type="range"]), textarea, [contenteditable="true"]'); };
+    const zoomed = () => Math.abs(vv.scale - 1) > 0.01;
+    const setH = (h) => root.style.setProperty('--app-h', h + 'px');
+    let raf = 0, fullH = Math.round(vv.height), kbUp = false, guessT = 0;
     const fit = () => {
       raf = 0;
-      if (Math.abs(vv.scale - 1) > 0.01) { root.style.removeProperty('--app-h'); return; } // pinch-zoomed: leave it be
-      root.style.setProperty('--app-h', Math.round(vv.height) + 'px');
+      if (zoomed()) { root.style.removeProperty('--app-h'); return; } // pinch-zoomed: leave it be
+      if (!typing()) { kbUp = false; clearTimeout(guessT); guessT = 0; root.style.removeProperty('--app-h'); return; }
+      const h = Math.round(vv.height), kb = fullH - h;
+      if (kb > 100) {
+        kbUp = true; clearTimeout(guessT); guessT = 0; setH(h);
+        if (IOS) store.set('lumen:kbh', String(kb));
+      } else if (!guessT) root.style.removeProperty('--app-h');
       if (!$('#room').hidden && (window.scrollY || vv.offsetTop)) window.scrollTo(0, 0);
     };
     const soon = () => { if (!raf) raf = requestAnimationFrame(fit); };
     vv.addEventListener('resize', soon);
     vv.addEventListener('scroll', soon);
-    fit();
+    // height before the keyboard (captured ahead of any focus handler)
+    document.addEventListener('focus', () => { if (!kbUp && !zoomed()) fullH = Math.round(vv.height); }, true);
+    document.addEventListener('focusout', soon);
     const ci = $('#chatInput');
-    ci.addEventListener('focus', () => { root.classList.add('kb-open'); setTimeout(() => scrollChat(true), 350); });
-    ci.addEventListener('blur', () => root.classList.remove('kb-open'));
+    ci.addEventListener('focus', () => {
+      root.classList.add('kb-open');
+      if (IOS && !kbUp && !zoomed()) {
+        const kb = +store.get('lumen:kbh', 0) || Math.round(fullH * 0.42);
+        setH(Math.max(240, fullH - kb));
+        clearTimeout(guessT); // no keyboard after all (a hardware one): undo the guess
+        guessT = setTimeout(() => { guessT = 0; if (!kbUp) root.style.removeProperty('--app-h'); }, 1200);
+      }
+      setTimeout(() => scrollChat(true), 350);
+    });
+    ci.addEventListener('blur', () => { root.classList.remove('kb-open'); soon(); });
   })();
 
   function scrollChat(force) {
