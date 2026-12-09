@@ -10,6 +10,7 @@ const crypto = require('crypto');
 const { WebSocketServer } = require('ws');
 const relay = require('./relay');
 const web = require('./web');
+const push = require('./push');
 
 const PORT = Number(process.env.PORT) || 3000;
 const PUB = path.join(__dirname, 'public');
@@ -110,6 +111,18 @@ function sys(room, text) {
 function commitState(room, member, action, patch) {
   Object.assign(room.state, patch, { rev: room.state.rev + 1, by: member ? member.name : null, action });
   broadcast(room, { t: 'state', state: room.state });
+  if (room.state.playing && (action === 'play' || action === 'load')) tellHome(room, member);
+}
+
+// Something started playing: friends who call this room Home hear about it (once the title is
+// known; a quick pause or a skipped pick doesn't count).
+function tellHome(room, member) {
+  const st = room.state, vid = st.videoId, name = (member && member.name) || st.picker || 'Someone';
+  setTimeout(() => {
+    if (!room.state.playing || room.state.videoId !== vid || !room.members.size) return;
+    const here = new Set([...room.members.values()].map((m) => m.dev).filter(Boolean));
+    push.notify(room.code, room.state, name, here);
+  }, 3000);
 }
 
 const MAX_QUEUE = 50;
@@ -225,6 +238,15 @@ const VENDOR = {
   '/vendor/dash.min.js': path.join(__dirname, 'node_modules/dashjs/dist/modern/umd/dash.mediaplayer.min.js'),
 };
 
+function readBody(req, limit) {
+  return new Promise((resolve, reject) => {
+    let size = 0; const parts = [];
+    req.on('data', (c) => { size += c.length; if (size > limit) { reject(new Error('too big')); req.destroy(); } else parts.push(c); });
+    req.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+    req.on('error', reject);
+  });
+}
+
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://local');
   // relay links are used as they are (they carry the site's own path)
@@ -241,6 +263,13 @@ const server = http.createServer(async (req, res) => {
   if (p === '/api/web') return json(res, 200, { available: web.available() });
 
   if (p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size });
+  if (p === '/api/push/key') return json(res, 200, { key: push.publicKey, enabled: push.enabled });
+  if (p === '/api/push/sync' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req, 256 * 1024)); } catch { return json(res, 400, { error: 'bad body' }); }
+    const r = push.sync(body || {});
+    return json(res, r.error ? 400 : 200, r);
+  }
   if (p === '/api/new' && req.method === 'POST') {
     const code = newCode();
     getRoom(code, true);
@@ -344,7 +373,7 @@ wss.on('connection', (ws) => {
         color = pending.color;
       } else color = COLORS[room.colorIdx++ % COLORS.length];
       const rejoin = !!(prev || pending);
-      me = { id, name, color, avatar: cleanAvatar(m.avatar), ws };
+      me = { id, name, color, avatar: cleanAvatar(m.avatar), ws, dev: /^[a-z0-9]{8,32}$/.test(String(m.dev || '')) ? String(m.dev) : '' };
       room.members.set(me.id, me);
       // A reloaded page no longer holds its local file: it says "ready" again if it does.
       const wasReady = room.ready.delete(id);

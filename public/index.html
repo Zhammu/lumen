@@ -35,14 +35,23 @@
         <p class="err" id="landingErr"></p>
       </div>
 
-      <button class="profile-pill landing-pf rise" style="--d:4" type="button" data-profile aria-label="Your profile"><span class="pf-av"></span><span class="pf-name"></span></button>
+      <div class="landing-pills rise" style="--d:4">
+        <button class="profile-pill" type="button" data-profile aria-label="Your profile"><span class="pf-av"></span><span class="pf-name"></span></button>
+        <button class="profile-pill home-pill" type="button" id="homeBtn" aria-label="Home room">
+          <span class="home-ic"><svg viewBox="0 0 24 24"><path d="M4 10.5 12 4l8 6.5V19a1 1 0 0 1-1 1h-4.5v-5.5h-5V20H5a1 1 0 0 1-1-1z" /></svg></span>
+          <span>Home</span><span class="mono home-code" id="homeCodeLbl"></span>
+        </button>
+      </div>
     </section>
   </main>
 
   <!-- ================= ROOM ================= -->
   <main id="room" class="room view" hidden>
     <header class="topbar rise" style="--d:0">
-      <a class="brand small" href="/" aria-label="Home"><img class="logo" src="/logo.png" alt="" /><span class="wordmark">WatchRoom</span></a>
+      <div class="top-left">
+        <button class="leave-btn" id="leaveBtn" type="button" title="Leave room" aria-label="Leave room"><svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" /></svg></button>
+        <a class="brand small" href="/" id="brandLink" aria-label="Leave room"><img class="logo" src="/logo.png" alt="" /><span class="wordmark">WatchRoom</span></a>
+      </div>
 
       <div class="top-actions">
         <button class="pill" id="codeChip" title="Copy room code">
@@ -220,6 +229,25 @@
       <button class="profile-row" type="button" data-profile><span class="pf-av"></span><span class="pf-text"><small>Joining as</small><b class="pf-name"></b></span><span class="pf-edit">Edit</span></button>
       <button class="btn primary big" id="gateBtn">Join the party</button>
     </div>
+  </div>
+
+  <!-- ================= HOME ROOM ================= -->
+  <div class="scrim" id="homeSheet" hidden>
+    <form class="sheet pop" id="homeForm" autocomplete="off">
+      <button class="close" type="button" id="homeClose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18" /></svg></button>
+      <span class="eyebrow">Home</span>
+      <h2>Your Home room</h2>
+      <p class="muted">WatchRoom opens straight into this room. Friends who set the same code share it, and you get a notification when one of them starts watching, even with WatchRoom closed.</p>
+      <div class="join">
+        <input id="homeInput" class="code-input" maxlength="6" placeholder="ABC123" spellcheck="false" autocapitalize="characters" aria-label="Home room code" />
+        <button class="btn icon-btn round" type="button" id="homeNew" title="Make a new code" aria-label="Make a new code">
+          <svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66" /><path d="M20 4v4.5h-4.5" /></svg>
+        </button>
+      </div>
+      <p class="err" id="homeErr"></p>
+      <button class="btn primary big" type="submit" id="homeSave">Save and open</button>
+      <button class="pf-remove home-remove" type="button" id="homeRemove" hidden>Remove Home</button>
+    </form>
   </div>
 
   <!-- ================= PROFILE ================= -->

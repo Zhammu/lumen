@@ -104,6 +104,112 @@
       } catch { $('#landingErr').textContent = 'Could not reach the server.'; }
     };
   }
+  // ============================================================
+  // HOME: a room code this browser opens straight into. Friends who set the same code share the
+  // room and get a notification when one of them starts playing there.
+  // ============================================================
+  const CODE_OK = /^[A-Z0-9]{6}$/;
+  const home = {
+    get: () => { const h = String(store.get('lumen:home', '')).toUpperCase(); return CODE_OK.test(h) ? h : ''; },
+    set: (h) => { try { h ? localStorage.setItem('lumen:home', h) : localStorage.removeItem('lumen:home'); } catch {} },
+  };
+  // this browser, for good (the tab id below changes per tab): who to notify, and who not to
+  const devId = () => {
+    let d = store.get('lumen:dev', '');
+    if (!/^[a-z0-9]{8,32}$/.test(d)) { d = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => 'abcdefghijkmnpqrstuvwxyz23456789'[b % 32]).join(''); store.set('lumen:dev', d); }
+    return d;
+  };
+  const randomCode = () => Array.from(crypto.getRandomValues(new Uint8Array(6)), (b) => 'ABCDEFGHJKMNPQRSTUVWXYZ23456789'[b % 31]).join('');
+  const sameKey = (a, b) => {
+    try { return btoa(String.fromCharCode(...new Uint8Array(a))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '') === b; } catch { return false; }
+  };
+  const b64uBytes = (s) => Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((s.length + 3) % 4)), (c) => c.charCodeAt(0));
+
+  // Tell the server where to reach this browser for its Home (and hand back the friends' list it
+  // keeps for the Home, so nothing is lost when the server restarts).
+  let pushBusy = null;
+  function syncPush(askFirst) {
+    if (pushBusy) return pushBusy;
+    pushBusy = (async () => {
+      const h = home.get();
+      let sub = null;
+      try {
+        if (h && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window) {
+          const perm = askFirst && Notification.permission === 'default' ? await askFirst : Notification.permission;
+          const reg = await navigator.serviceWorker.register('/sw.js');
+          if (perm === 'granted') {
+            const { key, enabled } = await (await fetch('/api/push/key')).json();
+            if (enabled) {
+              await navigator.serviceWorker.ready;
+              sub = await reg.pushManager.getSubscription();
+              if (sub && !sameKey(sub.options.applicationServerKey, key)) { await sub.unsubscribe().catch(() => {}); sub = null; }
+              if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64uBytes(key) });
+            }
+          }
+        }
+      } catch {}
+      try {
+        const r = await fetch('/api/push/sync', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dev: devId(), home: h || null, sub: sub ? sub.toJSON() : null, roster: h ? store.get('lumen:roster:' + h, '') : '' }),
+        });
+        const j = await r.json();
+        if (h && j.roster) store.set('lumen:roster:' + h, j.roster);
+      } catch {}
+      return !!sub;
+    })().finally(() => { pushBusy = null; });
+    return pushBusy;
+  }
+
+  function renderHome() {
+    const lbl = $('#homeCodeLbl');
+    if (lbl) lbl.textContent = home.get();
+  }
+  function openHome() {
+    const h = home.get();
+    const inp = $('#homeInput');
+    inp.value = h;
+    $('#homeErr').textContent = '';
+    $('#homeRemove').hidden = !h;
+    paintHomeSave();
+    openSheet($('#homeSheet'));
+    setTimeout(() => inp.focus(), 250);
+  }
+  function paintHomeSave() {
+    const v = $('#homeInput').value.trim().toUpperCase(), h = home.get();
+    $('#homeSave').textContent = v && v === h ? 'Open Home' : 'Save and open';
+  }
+  function bindHomeUI() {
+    const sheet = $('#homeSheet'), inp = $('#homeInput');
+    const close = () => closeSheet(sheet);
+    $('#homeBtn').onclick = openHome;
+    $('#homeClose').onclick = close;
+    sheet.onclick = (e) => { if (e.target === sheet) close(); };
+    sheet.onkeydown = (e) => { if (e.key === 'Escape') close(); };
+    inp.addEventListener('input', () => { inp.value = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); $('#homeErr').textContent = ''; paintHomeSave(); });
+    $('#homeNew').onclick = () => { inp.value = randomCode(); $('#homeErr').textContent = ''; paintHomeSave(); };
+    $('#homeRemove').onclick = () => {
+      home.set('');
+      renderHome();
+      syncPush();
+      close();
+      toast('Home removed');
+    };
+    $('#homeForm').onsubmit = (e) => {
+      e.preventDefault();
+      const v = inp.value.trim().toUpperCase();
+      if (!CODE_OK.test(v)) { $('#homeErr').textContent = 'A Home code has 6 letters or numbers.'; shake(inp); return; }
+      // ask for notifications right on the click (browsers only allow it then)
+      const ask = 'Notification' in window && Notification.permission === 'default' ? Notification.requestPermission().catch(() => 'default') : null;
+      home.set(v);
+      renderHome();
+      close();
+      syncPush(ask);
+      ensureProfile(() => enterRoom(v, profile.name()));
+    };
+    renderHome();
+  }
+
   function shake(el) {
     el.animate([{ transform: 'translateX(0)' }, { transform: 'translateX(-8px)' }, { transform: 'translateX(7px)' }, { transform: 'translateX(-4px)' }, { transform: 'translateX(0)' }], { duration: 380, easing: 'ease-out' });
   }
@@ -270,6 +376,7 @@
     $('#landing').hidden = true;
     $('#room').hidden = false;
     $('#roomCode').textContent = code;
+    if (code === home.get()) $('#codeChip .pill-label').textContent = 'Home';
     document.title = `WatchRoom · ${code}`;
     bindRoomUI();
     loadYouTubeApi();
@@ -292,7 +399,7 @@
       reconnectDelay = 500;
       samples.length = 0;
       pingBurst(1);
-      send({ t: 'hello', room: code, name: myName, avatar: profile.avatar(), cid });
+      send({ t: 'hello', room: code, name: myName, avatar: profile.avatar(), cid, dev: devId() });
       pingBurst(8);
     };
     sock.onmessage = (e) => {
@@ -1356,6 +1463,10 @@
     bound = true;
 
     $('#codeChip').onclick = () => copy(code, 'Room code copied');
+    // back to the first page: leaves the room (and doesn't jump straight back into Home)
+    const leave = (e) => { e?.preventDefault(); try { sessionStorage.setItem('lumen:out', '1'); } catch {} location.href = '/'; };
+    $('#leaveBtn').onclick = leave;
+    $('#brandLink').onclick = leave;
     $('#linkBtn').onclick = () => copy(`${location.origin}/r/${code}`, 'Invite link copied');
     $('#playBtn').onclick = togglePlay;
     $('#shield').onclick = onVideoTap;
@@ -2171,7 +2282,13 @@
   // BOOT
   // ============================================================
   bindProfileUI();
-  const c = codeFromPath();
-  if (c) showGate(c);
+  bindHomeUI();
+  const c = codeFromPath(), h = home.get();
+  let out = false; try { out = sessionStorage.getItem('lumen:out') === '1'; } catch {}
+  if (c && c === h) ensureProfile(() => enterRoom(c, profile.name())); // Home (a notification, or a reload)
+  else if (c) showGate(c);
+  else if (h && !out && profile.name()) { history.replaceState(null, '', '/r/' + h); enterRoom(h, profile.name()); }
   else showLanding();
+  // keep this browser reachable for its Home's notifications
+  if (h) syncPush();
 })();

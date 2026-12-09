@@ -152,7 +152,14 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 .landing { height: 100%; overflow-y: auto; padding: 0 16px 40px; display: flex; flex-direction: column; }
 /* content sits a little above center; the profile pill lives under the card */
 .landing .hero { padding: 24px 0 8vh; }
-.landing-pf { margin-top: 20px; }
+.landing-pills { margin-top: 20px; display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+/* Home: the room WatchRoom opens into */
+.home-pill { padding: 0 14px 0 4px; }
+.home-ic { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; background: var(--surface); flex: none; }
+.home-ic svg { width: 16px; height: 16px; stroke-width: 2; }
+.home-pill .home-code { color: var(--fg-2); font-size: 13px; letter-spacing: 0.06em; }
+.home-pill .home-code:empty { display: none; }
+.home-remove { justify-self: center; margin-top: -6px; }
 .hero-logo { width: clamp(96px, 16vw, 132px); height: auto; margin-bottom: 20px; }
 .hero { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; padding: 32px 0; max-width: 560px; margin: 0 auto; width: 100%; }
 .hero h1 { font-size: clamp(36px, 6vw, 60px); line-height: 1.05; font-weight: 700; letter-spacing: -0.035em; }
@@ -187,6 +194,12 @@ input:not([type='range']):focus { border-color: #1c62b9; }
 }
 .topbar { grid-area: top; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .top-actions { display: flex; align-items: center; gap: 8px; }
+.top-left { display: flex; align-items: center; gap: 4px; min-width: 0; }
+/* back to the first page (leaves the room) */
+.leave-btn { width: 36px; height: 36px; margin-left: -8px; border-radius: 50%; display: grid; place-items: center; flex: none; transition: background 0.15s; }
+.leave-btn svg { width: 22px; height: 22px; stroke-width: 2.2; }
+@media (hover: hover) { .leave-btn:hover { background: var(--hover); } }
+.leave-btn:active { background: var(--press); }
 /* how many are in the room; a tap lists them in the chat */
 .pill.members { padding: 0 14px 0 12px; }
 .pill.members b { font-weight: 500; font-feature-settings: 'tnum'; min-width: 1ch; text-align: center; }
