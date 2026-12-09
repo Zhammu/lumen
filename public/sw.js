@@ -2,8 +2,8 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
-// Someone is playing in your Home: a note that stays on screen until the room is empty.
-// A new song or video updates it quietly; "end" takes it down.
+// Someone is playing in your Home: the note pops up once, then waits in the notification panel
+// until the room is empty. A new song or video updates it there quietly; "end" takes it down.
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch {}
@@ -18,7 +18,6 @@ self.addEventListener('push', (e) => {
     badge: '/favicon.png',
     image: d.image,
     tag,
-    requireInteraction: true,
     renotify: !d.quiet,
     silent: !!d.quiet,
     actions: [{ action: 'join', title: 'Join' }],
