@@ -97,7 +97,19 @@ function unseal(s) {
   } catch { return []; }
 }
 
-// POST /api/push/sync { dev, home, sub, roster } → { roster }
+// A device's copy of its Home's list (from the page as it joins the room): anything newer goes in.
+function absorb(roster, exceptDev) {
+  if (!roster || String(roster).length > 200000) return false;
+  let changed = false;
+  for (const e of unseal(roster)) if (e.dev !== exceptDev && merge(e)) changed = true;
+  if (changed) save();
+  return changed;
+}
+const hasHome = (home) => [...subs.values()].some((e) => e.home === home);
+const rosterFor = (home) => (hasHome(home) ? seal(home) : '');
+const status = (dev) => { const e = subs.get(dev); return { known: !!(e && e.home), home: (e && e.home) || null }; };
+
+// POST /api/push/sync { dev, home, sub, roster } → { roster, changed }
 function sync(body) {
   const dev = String(body.dev || '');
   if (!DEV_RE.test(dev)) return { error: 'bad dev' };
@@ -116,20 +128,21 @@ function sync(body) {
     changed = merge({ dev, home: null, was: cur.home, at: Date.now() }) || changed;
   }
   if (changed) save();
-  return { roster: home ? seal(home) : '' };
+  return { roster: home ? seal(home) : '', changed, home };
 }
 
 // The Home notification stays up while someone is in the room: the first one pops up, a new
 // song or video updates it in place, and it goes away once the room is empty.
 // `told` (kept per room) is who currently has it: dev -> { vid, t }.
 function deliver(e, code, payload) {
-  webpush.sendNotification(e.sub, payload, {
+  return webpush.sendNotification(e.sub, payload, {
     TTL: 900, urgency: 'high',
     vapidDetails: { subject, publicKey: keys.pub, privateKey: keys.priv },
   }).catch((err) => {
     // gone for good (unsubscribed, browser data cleared): forget it
     if (err && (err.statusCode === 404 || err.statusCode === 410)) { merge({ dev: e.dev, home: null, was: code, at: Date.now() }); save(); }
-    else console.warn('push failed', err && (err.statusCode || err.message));
+    console.warn('push failed', e.dev.slice(0, 6), err && (err.statusCode || err.message), err && err.body ? String(err.body).slice(0, 200) : '');
+    throw err;
   });
 }
 function notify(code, st, byName, here, told) {
@@ -151,7 +164,7 @@ function notify(code, st, byName, here, told) {
     // a new pick only updates the note (quietly), at most every 15 s
     if (last && t - last.t < 15000) continue;
     told.set(e.dev, { vid: st.videoId, t });
-    deliver(e, code, JSON.stringify({ ...info, quiet: !!last }));
+    deliver(e, code, JSON.stringify({ ...info, quiet: !!last })).then(() => console.log('push sent', e.dev.slice(0, 6), code), () => {});
   }
 }
 // The room is empty: take the note down everywhere it's showing.
@@ -160,8 +173,22 @@ function end(code, told) {
   const payload = JSON.stringify({ kind: 'end', tag: 'home-' + code });
   for (const dev of told.keys()) {
     const e = subs.get(dev);
-    if (e && e.sub) deliver(e, code, payload);
+    if (e && e.sub) deliver(e, code, payload).catch(() => {});
   }
   told.clear();
 }
-module.exports = { publicKey: keys.pub, enabled: !!webpush, sync, notify, end };
+// "Send me a test": proves this device can get Home notifications.
+const lastTest = new Map();
+async function test(dev) {
+  const e = subs.get(dev);
+  if (!webpush) return { ok: false, why: 'off' };
+  if (!e || !e.sub) return { ok: false, why: 'unknown' };
+  if (Date.now() - (lastTest.get(dev) || 0) < 8000) return { ok: false, why: 'wait' };
+  lastTest.set(dev, Date.now());
+  try {
+    await deliver(e, e.home, JSON.stringify({ kind: 'test', title: 'WatchRoom notifications work', body: `You'll hear about it when a friend plays in Home ${e.home}.`, url: '/r/' + e.home, tag: 'home-test' }));
+    return { ok: true };
+  } catch (err) { return { ok: false, why: 'push', code: err && err.statusCode }; }
+}
+
+module.exports = { publicKey: keys.pub, enabled: !!webpush, sync, notify, end, absorb, rosterFor, status, test };

@@ -122,14 +122,16 @@ function tellHome(room, member) {
   const st = room.state, vid = st.videoId, name = (member && member.name) || st.picker || 'Someone';
   setTimeout(() => {
     if (!room.state.playing || room.state.videoId !== vid || !room.members.size) return;
-    const here = new Set([...room.members.values()].map((m) => m.dev).filter(Boolean));
+    // only someone actually looking at the room needs no notification
+    const here = new Set([...room.members.values()].filter((m) => !m.hidden).map((m) => m.dev).filter(Boolean));
     push.notify(room.code, room.state, name, here, room.told);
   }, 3000);
 }
 
 const MAX_QUEUE = 50;
 const LEAVE_GRACE = 20000; // a dropped socket (phone in the background) may come back
-const BYE_GRACE = 2000; // a closed or left page: just long enough for a reload to reach the join card
+const BYE_GRACE = 3000; // a closed or left page: just long enough for a reload to come back
+const SILENT_MAX = 100000; // a page that has said nothing this long (closed, frozen phone tab) is gone
 const sendQueue = (room) => broadcast(room, { t: 'queue', queue: room.queue });
 
 // Start a YouTube video for the room: a pick, a video from the queue, or the next one when a
@@ -270,7 +272,31 @@ const server = http.createServer(async (req, res) => {
     let body;
     try { body = JSON.parse(await readBody(req, 256 * 1024)); } catch { return json(res, 400, { error: 'bad body' }); }
     const r = push.sync(body || {});
-    return json(res, r.error ? 400 : 200, r);
+    if (r.error) return json(res, 400, r);
+    // the friends in that room keep the newest list
+    const hr = r.changed && r.home && rooms.get(r.home);
+    if (hr && r.roster) broadcast(hr, { t: 'roster', roster: r.roster });
+    return json(res, 200, { roster: r.roster });
+  }
+  if (p === '/api/push/status') return json(res, 200, push.status(String(url.searchParams.get('dev') || '')));
+  if (p === '/api/push/test' && req.method === 'POST') {
+    let body;
+    try { body = JSON.parse(await readBody(req, 4096)); } catch { return json(res, 400, { error: 'bad body' }); }
+    return json(res, 200, await push.test(String((body && body.dev) || '')));
+  }
+  // The page is closing (a beacon, which gets through when the socket's goodbye doesn't): leave now.
+  if (p === '/api/bye' && req.method === 'POST') {
+    let body = {};
+    try { body = JSON.parse(await readBody(req, 4096)); } catch {}
+    const room = rooms.get(String(body.room || '').toUpperCase());
+    const id = String(body.cid || '');
+    if (room) {
+      const m = room.members.get(id);
+      if (m) { m.bye = true; try { m.ws.terminate(); } catch {} }
+      const l = room.leaving.get(id);
+      if (l) { clearTimeout(l.timer); l.timer = setTimeout(l.announce, BYE_GRACE); }
+    }
+    res.writeHead(204); return res.end();
   }
   if (p === '/api/new' && req.method === 'POST') {
     const code = newCode();
@@ -352,6 +378,7 @@ wss.on('connection', (ws) => {
     if (!m || typeof m.t !== 'string') return;
 
     // Clock sync: answer as fast as possible, before anything else.
+    if (me) me.seen = now();
     if (m.t === 'ping') return send(ws, { t: 'pong', c: m.c, s: now() });
 
     if (m.t === 'hello') {
@@ -375,7 +402,9 @@ wss.on('connection', (ws) => {
         color = pending.color;
       } else color = COLORS[room.colorIdx++ % COLORS.length];
       const rejoin = !!(prev || pending);
-      me = { id, name, color, avatar: cleanAvatar(m.avatar), ws, dev: /^[a-z0-9]{8,32}$/.test(String(m.dev || '')) ? String(m.dev) : '' };
+      me = { id, name, color, avatar: cleanAvatar(m.avatar), ws, dev: /^[a-z0-9]{8,32}$/.test(String(m.dev || '')) ? String(m.dev) : '', hidden: m.hidden === true, seen: now() };
+      // their Home's list, as their device remembers it (survives this server restarting)
+      if (m.roster) push.absorb(m.roster, me.dev);
       room.members.set(me.id, me);
       // A reloaded page no longer holds its local file: it says "ready" again if it does.
       const wasReady = room.ready.delete(id);
@@ -393,6 +422,7 @@ wss.on('connection', (ws) => {
         history: room.history,
         ready: readyList(room),
         queue: room.queue,
+        roster: push.rosterFor(code),
       });
       broadcast(room, { t: 'members', members: memberList(room) });
       if (wasReady) broadcast(room, { t: 'ready', ids: readyList(room) });
@@ -408,6 +438,8 @@ wss.on('connection', (ws) => {
       // The page is being closed or left on purpose (not a phone dropping the socket in the
       // background): announce "left" right away instead of waiting for a reconnect.
       case 'bye': me.bye = true; break;
+      // the page went to the background or came back: hidden members still get Home notifications
+      case 'vis': me.hidden = m.hidden === true; break;
       case 'play': {
         if (!st.videoId) return;
         room.autoStart = false;
@@ -587,6 +619,12 @@ setInterval(() => {
     ws.ping();
   }
   const t = now();
+  for (const room of rooms.values()) {
+    for (const m of room.members.values()) {
+      // closed without a goodbye (or a phone that froze the page): out of the room
+      if (t - (m.seen || t) > SILENT_MAX) { m.bye = true; try { m.ws.terminate(); } catch {} }
+    }
+  }
   for (const [code, room] of rooms) {
     if (room.members.size === 0 && room.emptySince && t - room.emptySince > ROOM_TTL) rooms.delete(code);
   }

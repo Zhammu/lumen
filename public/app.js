@@ -172,8 +172,43 @@
     $('#homeErr').textContent = '';
     $('#homeRemove').hidden = !h;
     paintHomeSave();
+    paintNotif();
     openSheet($('#homeSheet'));
     setTimeout(() => inp.focus(), 250);
+  }
+  // What this device's Home notifications look like, and a test to prove them.
+  async function paintNotif() {
+    const line = $('#notifLine'), txt = $('#notifText'), btn = $('#notifBtn');
+    const h = home.get();
+    line.hidden = !h;
+    if (!h) return;
+    btn.hidden = false;
+    btn.disabled = false;
+    if (!('Notification' in window) || !('serviceWorker' in navigator) || !('PushManager' in window)) {
+      txt.textContent = 'This browser can’t show notifications. On iPhone, add WatchRoom to your Home Screen first.';
+      btn.hidden = true; return;
+    }
+    const p = Notification.permission;
+    if (p === 'denied') { txt.textContent = 'Notifications are blocked. Allow them in this site’s settings (the icon left of the address).'; btn.hidden = true; return; }
+    if (p === 'default') { txt.textContent = 'Notifications are off on this device.'; btn.textContent = 'Turn on'; return; }
+    txt.textContent = 'Notifications are on for this device.';
+    btn.textContent = 'Send a test';
+  }
+  async function notifAction() {
+    const btn = $('#notifBtn'), txt = $('#notifText');
+    btn.disabled = true;
+    if ('Notification' in window && Notification.permission === 'default') {
+      const ask = Notification.requestPermission().catch(() => 'default');
+      await syncPush(ask);
+      return paintNotif();
+    }
+    const ok = await syncPush();
+    if (!ok) { txt.textContent = 'Couldn’t set up notifications here. Try reloading WatchRoom.'; btn.disabled = false; return; }
+    try {
+      const r = await (await fetch('/api/push/test', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ dev: devId() }) })).json();
+      txt.textContent = r.ok ? 'Sent. A notification should pop up in a moment.' : r.why === 'wait' ? 'Just sent one. Try again in a few seconds.' : 'The test didn’t go through. Reload WatchRoom and try again.';
+    } catch { txt.textContent = 'Couldn’t reach the server.'; }
+    setTimeout(() => { btn.disabled = false; }, 4000);
   }
   function paintHomeSave() {
     const v = $('#homeInput').value.trim().toUpperCase(), h = home.get();
@@ -187,6 +222,7 @@
     sheet.onclick = (e) => { if (e.target === sheet) close(); };
     sheet.onkeydown = (e) => { if (e.key === 'Escape') close(); };
     inp.addEventListener('input', () => { inp.value = inp.value.toUpperCase().replace(/[^A-Z0-9]/g, ''); $('#homeErr').textContent = ''; paintHomeSave(); });
+    $('#notifBtn').onclick = notifAction;
     $('#homeNew').onclick = () => { inp.value = randomCode(); $('#homeErr').textContent = ''; paintHomeSave(); };
     $('#homeRemove').onclick = () => {
       home.set('');
@@ -384,6 +420,8 @@
     document.title = `WatchRoom · ${code}`;
     bindRoomUI();
     loadYouTubeApi();
+    // back from a reload: the server holds off on "left" while we connect
+    fetch('/api/room/' + code + '?cid=' + encodeURIComponent(cid)).catch(() => {});
     connect();
   }
   function history_push(p) { try { history.pushState(null, '', p); } catch {} }
@@ -403,7 +441,7 @@
       reconnectDelay = 500;
       samples.length = 0;
       pingBurst(1);
-      send({ t: 'hello', room: code, name: myName, avatar: profile.avatar(), cid, dev: devId() });
+      send({ t: 'hello', room: code, name: myName, avatar: profile.avatar(), cid, dev: devId(), hidden: document.hidden, roster: code === home.get() ? store.get('lumen:roster:' + code, '') : '' });
       pingBurst(8);
     };
     sock.onmessage = (e) => {
@@ -429,6 +467,8 @@
     ws = null; // no reconnect from this page
     clearTimeout(reconnectTimer);
     try { if (sock.readyState === 1) sock.send(JSON.stringify({ t: 'bye' })); sock.close(1000, 'bye'); } catch {}
+    // the socket's goodbye can get lost on the way (hosting proxies); a beacon still arrives
+    try { navigator.sendBeacon('/api/bye', new Blob([JSON.stringify({ room: code, cid })], { type: 'text/plain' })); } catch {}
   });
   // Back from the browser's back/forward cache: join again.
   window.addEventListener('pageshow', (e) => {
@@ -436,6 +476,8 @@
   });
   // Phones freeze background tabs; reconnect right away when the page comes back.
   document.addEventListener('visibilitychange', () => {
+    // hidden or minimized: still in the room, but Home notifications reach you again
+    if (code && ws && ws.readyState === 1) send({ t: 'vis', hidden: document.hidden });
     if (document.visibilityState !== 'visible' || !code || !ws) return;
     if (ws.readyState > 1) { clearTimeout(reconnectTimer); reconnectDelay = 500; connect(); }
     else pingBurst(4);
@@ -448,6 +490,7 @@
     switch (m.t) {
       case 'pong': onPong(m); break;
       case 'welcome':
+        if (m.roster && code === home.get()) store.set('lumen:roster:' + code, m.roster);
         me = m.you;
         members = m.members;
         noteFaces();
@@ -464,6 +507,7 @@
         if (localFor(S)) send({ t: 'ready', videoId: S.videoId });
         break;
       case 'state': applyState(m.state); break;
+      case 'roster': if (m.roster && code === home.get()) store.set('lumen:roster:' + code, m.roster); break;
       case 'meta':
         if (S && S.videoId === m.videoId) { S.title = m.title; S.author = m.author; renderNowPlaying(); }
         break;
