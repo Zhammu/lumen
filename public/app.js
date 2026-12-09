@@ -376,7 +376,11 @@
     $('#landing').hidden = true;
     $('#room').hidden = false;
     $('#roomCode').textContent = code;
-    if (code === home.get()) $('#codeChip .pill-label').textContent = 'Home';
+    if (code === home.get()) {
+      $('#codeChip .pill-label').textContent = 'Home';
+      // you're in: the "is watching" note isn't needed any more
+      navigator.serviceWorker?.getRegistration().then((reg) => reg?.getNotifications({ tag: 'home-' + code })).then((ns) => ns?.forEach((n) => n.close())).catch(() => {});
+    }
     document.title = `WatchRoom · ${code}`;
     bindRoomUI();
     loadYouTubeApi();

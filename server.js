@@ -68,6 +68,8 @@ function getRoom(code, create) {
       ready: new Set(), // local files: who has a matching copy
       autoStart: false, // local files: start by itself once everyone has their copy
       queue: [], // YouTube videos up next: { qid, videoId, title, author, by }
+      told: new Map(), // Home friends who have the "is watching" note up: dev -> { vid, t }
+      emptyT: null,
     };
     rooms.set(code, room);
   }
@@ -114,14 +116,14 @@ function commitState(room, member, action, patch) {
   if (room.state.playing && (action === 'play' || action === 'load')) tellHome(room, member);
 }
 
-// Something started playing: friends who call this room Home hear about it (once the title is
-// known; a quick pause or a skipped pick doesn't count).
+// Something started playing: friends who call this room Home get a note that stays up until the
+// room is empty (sent once the title is known; a skipped pick doesn't count).
 function tellHome(room, member) {
   const st = room.state, vid = st.videoId, name = (member && member.name) || st.picker || 'Someone';
   setTimeout(() => {
     if (!room.state.playing || room.state.videoId !== vid || !room.members.size) return;
     const here = new Set([...room.members.values()].map((m) => m.dev).filter(Boolean));
-    push.notify(room.code, room.state, name, here);
+    push.notify(room.code, room.state, name, here, room.told);
   }, 3000);
 }
 
@@ -378,6 +380,9 @@ wss.on('connection', (ws) => {
       // A reloaded page no longer holds its local file: it says "ready" again if it does.
       const wasReady = room.ready.delete(id);
       room.emptySince = 0;
+      clearTimeout(room.emptyT);
+      // they're here now: their own note closes on their side
+      if (me.dev) room.told.delete(me.dev);
       send(ws, {
         t: 'welcome',
         you: { id: me.id, name: me.name, color: me.color },
@@ -565,7 +570,12 @@ wss.on('connection', (ws) => {
     const gone = me, r = room;
     const announce = () => { r.leaving.delete(gone.id); sys(r, `${gone.name} left`); };
     room.leaving.set(gone.id, { color: gone.color, announce, timer: setTimeout(announce, gone.bye ? BYE_GRACE : LEAVE_GRACE) });
-    if (room.members.size === 0) room.emptySince = now();
+    if (room.members.size === 0) {
+      room.emptySince = now();
+      // everyone's gone (not just a reload or a phone dropping for a moment): notes come down
+      clearTimeout(room.emptyT);
+      if (room.told.size) room.emptyT = setTimeout(() => { if (!room.members.size) push.end(room.code, room.told); }, LEAVE_GRACE + 5000);
+    }
   });
 });
 

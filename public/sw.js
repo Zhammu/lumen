@@ -2,16 +2,26 @@
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
 
+// Someone is playing in your Home: a note that stays on screen until the room is empty.
+// A new song or video updates it quietly; "end" takes it down.
 self.addEventListener('push', (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch {}
+  const tag = d.tag || 'watchroom';
+  if (d.kind === 'end') {
+    e.waitUntil(self.registration.getNotifications({ tag }).then((ns) => ns.forEach((n) => n.close())));
+    return;
+  }
   e.waitUntil(self.registration.showNotification(d.title || 'WatchRoom', {
     body: d.body || '',
     icon: '/logo.png',
     badge: '/favicon.png',
     image: d.image,
-    tag: d.tag || 'watchroom',
-    renotify: true,
+    tag,
+    requireInteraction: true,
+    renotify: !d.quiet,
+    silent: !!d.quiet,
+    actions: [{ action: 'join', title: 'Join' }],
     data: { url: d.url || '/' },
   }));
 });

@@ -119,34 +119,49 @@ function sync(body) {
   return { roster: home ? seal(home) : '' };
 }
 
-// Someone started playing in a room: tell the friends who call it Home (not the ones already there).
-const sent = new Map(); // dev|home -> { t, vid }
-function notify(code, st, byName, here) {
+// The Home notification stays up while someone is in the room: the first one pops up, a new
+// song or video updates it in place, and it goes away once the room is empty.
+// `told` (kept per room) is who currently has it: dev -> { vid, t }.
+function deliver(e, code, payload) {
+  webpush.sendNotification(e.sub, payload, {
+    TTL: 900, urgency: 'high',
+    vapidDetails: { subject, publicKey: keys.pub, privateKey: keys.priv },
+  }).catch((err) => {
+    // gone for good (unsubscribed, browser data cleared): forget it
+    if (err && (err.statusCode === 404 || err.statusCode === 410)) { merge({ dev: e.dev, home: null, was: code, at: Date.now() }); save(); }
+    else console.warn('push failed', err && (err.statusCode || err.message));
+  });
+}
+function notify(code, st, byName, here, told) {
   if (!webpush) return;
   const t = Date.now();
-  if (sent.size > 20000) sent.clear();
   const verb = st.mode === 'music' ? 'listening' : 'watching';
-  const payload = JSON.stringify({
+  const info = {
+    kind: 'play',
     title: `${byName} is ${verb}`,
-    body: st.title ? `${st.title}` : `Something's playing in your Home room`,
+    body: st.title || `Something's playing in your Home room`,
     image: st.kind === 'yt' && st.videoId ? `https://i.ytimg.com/vi/${st.videoId}/hqdefault.jpg` : undefined,
     url: '/r/' + code,
     tag: 'home-' + code,
-  });
+  };
   for (const e of subs.values()) {
     if (e.home !== code || !e.sub || here.has(e.dev)) continue;
-    const k = e.dev + '|' + code, last = sent.get(k);
-    // one note per video, and never more than one a minute
-    if (last && (t - last.t < 60000 || (last.vid === st.videoId && t - last.t < 30 * 60000))) continue;
-    sent.set(k, { t, vid: st.videoId });
-    webpush.sendNotification(e.sub, payload, {
-      TTL: 900, urgency: 'high',
-      vapidDetails: { subject, publicKey: keys.pub, privateKey: keys.priv },
-    }).catch((err) => {
-      // gone for good (unsubscribed, browser data cleared): forget it
-      if (err && (err.statusCode === 404 || err.statusCode === 410)) { merge({ dev: e.dev, home: null, was: code, at: Date.now() }); save(); }
-      else console.warn('push failed', err && (err.statusCode || err.message));
-    });
+    const last = told.get(e.dev);
+    if (last && last.vid === st.videoId) continue; // already showing this
+    // a new pick only updates the note (quietly), at most every 15 s
+    if (last && t - last.t < 15000) continue;
+    told.set(e.dev, { vid: st.videoId, t });
+    deliver(e, code, JSON.stringify({ ...info, quiet: !!last }));
   }
 }
-module.exports = { publicKey: keys.pub, enabled: !!webpush, sync, notify };
+// The room is empty: take the note down everywhere it's showing.
+function end(code, told) {
+  if (!webpush) return;
+  const payload = JSON.stringify({ kind: 'end', tag: 'home-' + code });
+  for (const dev of told.keys()) {
+    const e = subs.get(dev);
+    if (e && e.sub) deliver(e, code, payload);
+  }
+  told.clear();
+}
+module.exports = { publicKey: keys.pub, enabled: !!webpush, sync, notify, end };
