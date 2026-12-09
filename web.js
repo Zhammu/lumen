@@ -257,6 +257,7 @@ async function getBrowser() {
         '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter', '--disable-site-isolation-trials',
         '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
         '--window-size=1280,800',
+        ...(process.env.CHROME_ARGS || '').split(/\s+/).filter(Boolean),
       ],
     });
     desktopUA = (await b.userAgent()).replace(/HeadlessChrome/g, 'Chrome');
