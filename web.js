@@ -323,7 +323,7 @@ async function launchChrome(c) {
   const hosted = HOSTED || shell;
   // Chrome's sandbox can't run as root (Docker, most servers) or in many containers
   const noSandbox = hosted || process.env.CHROME_NO_SANDBOX === '1' || (process.platform === 'linux' && process.getuid?.() === 0);
-  return puppeteer.launch({
+  const b = await puppeteer.launch({
     executablePath: exe,
     headless: shell ? 'shell' : true,
     defaultViewport: null,
@@ -336,12 +336,53 @@ async function launchChrome(c) {
       '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
       '--window-size=1280,800',
       ...(noSandbox ? ['--no-sandbox'] : []),
-      // the server Chromium draws with its own software graphics, and has no zygote helper
-      ...(server ? ['--disable-setuid-sandbox', '--no-zygote', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--in-process-gpu', '--font-render-hinting=none'] : []),
+      // the server Chromium draws with its own software graphics, and has no zygote helper;
+      // its network part runs inside the main process (in some containers, such as Google Cloud
+      // Run, a separate network process hangs and no page ever loads)
+      ...(server ? ['--disable-setuid-sandbox', '--no-zygote', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--in-process-gpu', '--font-render-hinting=none', '--enable-features=NetworkServiceInProcess2'] : []),
       ...(hosted ? [...(server ? [] : ['--disable-gpu']), '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=160'] : []),
     ],
   });
+  // keep Chrome's own error lines (for /api/web/test)
+  try { b.process()?.stderr?.on('data', (d) => { chromeLog = (chromeLog + d).slice(-20000); }); } catch {}
+  launchedWith = server ? 'built-in server Chromium' : c.kind === 'shell' ? 'downloaded headless Chrome' : path.basename(exe);
+  return b;
 }
+let chromeLog = '', launchedWith = '';
+
+// GET /api/web/test: the server's browser opens example.com and says what happened
+let testing = null;
+async function selfTest() {
+  if (testing) return testing;
+  testing = (async () => {
+    const t0 = Date.now();
+    const out = { ok: false, steps: [] };
+    let ctx;
+    try {
+      const b = await getBrowser();
+      out.browser = launchedWith;
+      out.steps.push(`browser ready ${Date.now() - t0} ms`);
+      ctx = await b.createBrowserContext();
+      const page = await ctx.newPage();
+      out.steps.push(`page ready ${Date.now() - t0} ms`);
+      await page.goto('https://example.com', { waitUntil: 'domcontentloaded', timeout: 20000 });
+      out.title = await page.title();
+      out.steps.push(`example.com loaded ${Date.now() - t0} ms`);
+      out.ok = true;
+    } catch (e) {
+      out.error = String(e.message || e).split('\n')[0].slice(0, 300);
+      out.detail = whyDetail();
+    }
+    ctx?.close().catch(() => {});
+    // Chrome's error lines only, without any web addresses
+    out.chromeErrors = chromeLog.split('\n').filter((l) => /ERROR|FATAL|error while|cannot|failed/i.test(l))
+      .slice(-12).map((l) => l.replace(/https?:\/\/\S+/g, '<url>').slice(0, 240));
+    maybeCloseBrowser();
+    return out;
+  })();
+  try { return await testing; } finally { setTimeout(() => { testing = null; }, 3000); }
+}
+
 function maybeCloseBrowser() {
   clearTimeout(closeT);
   if (webSessions.size) return;
@@ -805,4 +846,4 @@ function whyDetail() {
   return hit.replace(/\/(home|root|Users)\/[^\s/]+/g, '/$1/…').slice(0, 300);
 }
 
-module.exports = { attach, available, why, whyDetail, webSessions };
+module.exports = { attach, available, why, whyDetail, selfTest, webSessions };
