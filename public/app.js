@@ -784,10 +784,12 @@
   const HLS_SMOOTH = {
     capLevelToPlayerSize: true,
     startFragPrefetch: true,
-    maxBufferLength: 60, // seconds kept ready ahead…
-    maxMaxBufferLength: 120, // …and up to this when pieces are small
-    maxBufferSize: 90 * 1000 * 1000, // phones evict above this anyway
-    backBufferLength: 30,
+    // Web streams come through the server's relay: after a jump, a smaller lead means the
+    // new spot is ready sooner and the server isn't asked for minutes of video at once.
+    maxBufferLength: 30, // seconds kept ready ahead…
+    maxMaxBufferLength: 60, // …and up to this when pieces are small
+    maxBufferSize: 60 * 1000 * 1000, // phones evict above this anyway
+    backBufferLength: 20,
     maxBufferHole: 0.5, // step over tiny gaps between pieces instead of waiting
     abrEwmaDefaultEstimate: 1.5e6, // first guess at the speed, before anything is measured
     abrBandWidthFactor: 0.8, // stay well inside the measured speed…

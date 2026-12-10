@@ -138,18 +138,26 @@ function pieceType(b, skip, original) {
   return original || 'application/octet-stream';
 }
 
-// Pieces are shared by everyone watching: fetched once, kept a few minutes (about 300 MB at most).
+// Pieces are shared by everyone watching: fetched once, kept a few minutes. A small hosted
+// server (Render's free one: 512 MB for this app AND the Chrome of Web mode) keeps far fewer.
+const HOSTED = !!process.env.RENDER;
 const cache = new Map(); // url -> { buf, type, t }
 let cacheBytes = 0;
-const inflight = new Map();
-const CACHE_MAX = 300 * 1024 * 1024;
-function cachePut(url, v) {
-  if (v.buf.length > 40 * 1024 * 1024) return;
-  cache.set(url, v); cacheBytes += v.buf.length;
-  while (cacheBytes > CACHE_MAX && cache.size) {
+const inflight = new Map(); // url -> { p, ac, wanted, ahead }
+const CACHE_MAX = (+process.env.RELAY_CACHE_MB || (HOSTED ? 40 : 300)) * 1024 * 1024;
+// above this the server is close to its limit: no read-ahead, and the store is emptied
+const MEM_SOFT = (+process.env.RELAY_MEM_MB || (HOSTED ? 300 : 0)) * 1024 * 1024;
+const tight = () => MEM_SOFT > 0 && process.memoryUsage().rss > MEM_SOFT;
+function trim(max) {
+  while (cacheBytes > max && cache.size) {
     const [k, old] = cache.entries().next().value;
     cache.delete(k); cacheBytes -= old.buf.length;
   }
+}
+function cachePut(url, v) {
+  if (v.buf.length > 40 * 1024 * 1024 || v.buf.length > CACHE_MAX / 3) return;
+  cache.set(url, v); cacheBytes += v.buf.length;
+  trim(tight() ? CACHE_MAX / 4 : CACHE_MAX);
 }
 setInterval(() => {
   const t = Date.now();
@@ -170,16 +178,29 @@ function notePieces(list) {
   list.forEach((u, i) => { nextOf.delete(u); nextOf.set(u, { list, i }); });
   while (nextOf.size > 50000) nextOf.delete(nextOf.keys().next().value);
 }
-function readAhead(s, target) {
+// A jump (seek) elsewhere in the video: pieces being read ahead for the old spot are dropped
+// at once, so the line is free for the piece the player needs now.
+function noteWanted(s, target) {
   const at = nextOf.get(target);
   if (!at) return;
+  const pos = s.pos;
+  s.pos = { list: at.list, i: at.i };
+  if (!pos || (pos.list === at.list && at.i >= pos.i && at.i <= pos.i + AHEAD + 1)) return;
+  for (const job of s.aheadJobs || []) if (!job.wanted) job.ac.abort();
+}
+function readAhead(s, target) {
+  const at = nextOf.get(target);
+  if (!at || tight()) return;
   s.ahead = s.ahead || 0;
+  s.aheadJobs = s.aheadJobs || new Set();
   for (let k = 1; k <= AHEAD && s.ahead < AHEAD_AT_ONCE; k++) {
     const u = at.list[at.i + k];
     if (!u) break;
     if (cache.has(u) || inflight.has(u)) continue;
     s.ahead++;
-    getPiece(s, u).catch(() => {}).finally(() => { s.ahead--; });
+    const w = getPiece(s, u, true);
+    s.aheadJobs.add(w.job);
+    w.p.catch(() => {}).finally(() => { s.ahead--; s.aheadJobs.delete(w.job); });
   }
 }
 
@@ -211,18 +232,32 @@ async function readAll(body, max) {
   return Buffer.concat(chunks);
 }
 
-async function getPiece(s, target) {
+// Returns { p, job, drop }. `drop()`: this player no longer wants it (it jumped away or left);
+// once nobody wants a piece, its download stops.
+function getPiece(s, target, ahead = false) {
   const hit = cache.get(target);
-  if (hit) return hit;
-  if (inflight.has(target)) return inflight.get(target);
-  const p = (async () => {
+  if (hit) return { p: Promise.resolve(hit), job: null, drop() {} };
+  let job = inflight.get(target);
+  if (!job) {
+    job = { ac: new AbortController(), wanted: 0, done: false };
+    job.p = loadPiece(s, target, job.ac.signal).finally(() => { job.done = true; inflight.delete(target); });
+    inflight.set(target, job);
+  }
+  if (ahead) return { p: job.p, job, drop() {} };
+  job.wanted++;
+  let dropped = false;
+  return { p: job.p, job, drop() { if (dropped) return; dropped = true; if (--job.wanted <= 0 && !job.done) job.ac.abort(); } };
+}
+
+async function loadPiece(s, target, stop) {
+  {
     // A hiccup at the site (timeout, dropped connection, 5xx, "slow down") is tried again
     // before the player ever sees an error; a real "no" (403, 404) is not.
     let r, buf, err;
-    for (let attempt = 0; attempt < 3 && !buf; attempt++) {
+    for (let attempt = 0; attempt < 3 && !buf && !stop.aborted; attempt++) {
       if (attempt) await new Promise((ok) => setTimeout(ok, attempt === 1 ? 400 : 1500));
       try {
-        ({ r } = await siteFetch(s, target, {}, AbortSignal.timeout(30000)));
+        ({ r } = await siteFetch(s, target, {}, AbortSignal.any([stop, AbortSignal.timeout(30000)])));
         if (!r.ok) {
           try { r.body?.cancel(); } catch {}
           err = new Error('status'); err.status = r.status;
@@ -242,9 +277,7 @@ async function getPiece(s, target) {
     const v = { buf, type, t: Date.now() };
     cachePut(target, v);
     return v;
-  })();
-  inflight.set(target, p);
-  try { return await p; } finally { inflight.delete(target); }
+  }
 }
 
 const isListType = (ct) => /mpegurl|dash\+xml/i.test(ct || '');
@@ -262,9 +295,15 @@ async function handle(req, res, rawPath, search) {
   res.on('close', () => ac.abort());
   try {
     if (m[2] === 's' && !req.headers.range) {
-      readAhead(s, keyOf(target));
-      const p = await getPiece(s, keyOf(target));
-      readAhead(s, keyOf(target)); // a slot may have freed up while this one loaded
+      const k = keyOf(target);
+      noteWanted(s, k);
+      const w = getPiece(s, k);
+      res.on('close', () => w.drop()); // the player gave up on it (a jump): stop fetching it
+      readAhead(s, k);
+      const p = await w.p;
+      w.drop();
+      readAhead(s, k); // a slot may have freed up while this one loaded
+      if (res.destroyed) return;
       res.writeHead(200, { 'Content-Type': p.type, 'Content-Length': p.buf.length, 'Cache-Control': 'private, max-age=600' });
       return res.end(p.buf);
     }

@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const HOSTED = !!process.env.RENDER;
 const relay = require('./relay');
 
 let puppeteer = null;
@@ -274,7 +275,7 @@ async function getBrowser() {
         '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter', '--disable-site-isolation-trials',
         '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
         '--window-size=1280,800',
-        ...(hosted ? ['--no-sandbox', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256'] : []),
+        ...(hosted ? ['--no-sandbox', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--disable-site-isolation-trials', '--disable-features=site-per-process,MediaRouter,OptimizationHints,Translate', '--js-flags=--max-old-space-size=160'] : []),
       ],
     });
     desktopUA = (await b.userAgent()).replace(/HeadlessChrome/g, 'Chrome');
@@ -373,10 +374,12 @@ class WebSession {
     if (!this.cdp) return;
     const { w, h, dsf } = this.vp;
     await this.cdp.send('Page.stopScreencast').catch(() => {});
-    await this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: 72, maxWidth: Math.round(w * dsf), maxHeight: Math.round(h * dsf), everyNthFrame: 1 }).catch(() => {});
+    // a small hosted server: smaller, lighter pictures, every other frame (it stays responsive)
+    const q = HOSTED ? 55 : 72, n = HOSTED ? 2 : 1, sc = HOSTED ? 1 : dsf;
+    await this.cdp.send('Page.startScreencast', { format: 'jpeg', quality: q, maxWidth: Math.round(w * sc), maxHeight: Math.round(h * sc), everyNthFrame: n }).catch(() => {});
     this.casting = true;
     // a still page sends no new pictures: ask for one now
-    this.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 72 }).then(({ data }) => this.sendFrame(data)).catch(() => {});
+    this.cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: q }).then(({ data }) => this.sendFrame(data)).catch(() => {});
   }
   async stopCast() {
     this.casting = false;
@@ -652,7 +655,7 @@ function attach(ws, { cid, ok }) {
     let m; try { m = JSON.parse(raw); } catch { return; }
     try {
       if (m.t === 'open') {
-        const vp = { w: clampInt(m.w, 240, 2400, 960), h: clampInt(m.h, 200, 1600, 540), dsf: Math.min(2, Math.max(1, +m.dpr || 1)), mobile: !!m.mobile };
+        const vp = { w: clampInt(m.w, 240, 2400, 960), h: clampInt(m.h, 200, 1600, 540), dsf: HOSTED ? 1 : Math.min(2, Math.max(1, +m.dpr || 1)), mobile: !!m.mobile };
         const fresh = !s.page;
         s.sendJson({ t: 'starting', fresh });
         await s.start(vp);
@@ -666,7 +669,7 @@ function attach(ws, { cid, ok }) {
       }
       if (!s.page) return;
       switch (m.t) {
-        case 'size': await s.resize({ w: clampInt(m.w, 240, 2400, 960), h: clampInt(m.h, 200, 1600, 540), dsf: Math.min(2, Math.max(1, +m.dpr || 1)) }); break;
+        case 'size': await s.resize({ w: clampInt(m.w, 240, 2400, 960), h: clampInt(m.h, 200, 1600, 540), dsf: HOSTED ? 1 : Math.min(2, Math.max(1, +m.dpr || 1)) }); break;
         case 'go': await s.go(m.url); break;
         case 'back': s.page.goBack({ timeout: 30000 }).catch(() => {}); break;
         case 'forward': s.page.goForward({ timeout: 30000 }).catch(() => {}); break;
@@ -694,7 +697,8 @@ function attach(ws, { cid, ok }) {
     s.stopCast();
     // the window closed: stop the page's sound/video, keep the page for a while in case it's reopened
     if (s.page) for (const fr of s.page.frames()) fr.evaluate(PAUSE).catch(() => {});
-    s.killT = setTimeout(() => s.close(), 10 * 60 * 1000);
+    // (a small hosted server closes it sooner: Chrome's memory is needed for the room's video)
+    s.killT = setTimeout(() => s.close(), (HOSTED ? 3 : 10) * 60 * 1000);
   });
 }
 const clampInt = (v, a, b, d) => (Number.isFinite(+v) ? Math.min(b, Math.max(a, Math.round(+v))) : d);
