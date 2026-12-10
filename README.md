@@ -1,6 +1,6 @@
-# lumen
+# WatchRoom
 
-A YouTube watch party: rooms with a code and invite link, clock-synced playback, live chat and reactions.
+Watch videos together: rooms with a code and invite link, clock-synced playback, live chat and reactions.
 
 ## Run locally
 
@@ -13,5 +13,6 @@ Open http://localhost:3000.
 
 ## Deploy
 
-`render.yaml` deploys this to Render's free plan as a Node web service (New → Blueprint, pick this repo).
-Rooms live in memory, so they reset when the server restarts or the free instance sleeps.
+See **DEPLOY.md**: requirements, hosts that work, environment variables, and a ready-made prompt
+for an AI assistant. `render.yaml` (Render) and `Dockerfile` (Railway, Fly.io, Koyeb, Cloud Run,
+any VPS) are included. Rooms live in memory, so they reset when the server restarts.

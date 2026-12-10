@@ -140,14 +140,15 @@ function pieceType(b, skip, original) {
 
 // Pieces are shared by everyone watching: fetched once, kept a few minutes. A small hosted
 // server (Render's free one: 512 MB for this app AND the Chrome of Web mode) keeps far fewer.
-const HOSTED = !!process.env.RENDER;
+const mem = require('./memory');
+const HOSTED = mem.SMALL;
 const cache = new Map(); // url -> { buf, type, t }
 let cacheBytes = 0;
 const inflight = new Map(); // url -> { p, ac, wanted, ahead }
 const CACHE_MAX = (+process.env.RELAY_CACHE_MB || (HOSTED ? 40 : 300)) * 1024 * 1024;
 // above this the server is close to its limit: no read-ahead, and the store is emptied
-const MEM_SOFT = (+process.env.RELAY_MEM_MB || (HOSTED ? 300 : 0)) * 1024 * 1024;
-const tight = () => MEM_SOFT > 0 && process.memoryUsage().rss > MEM_SOFT;
+const MEM_SOFT = +process.env.RELAY_MEM_MB * 1024 * 1024 || mem.LIMIT * 0.6;
+const tight = () => MEM_SOFT > 0 && mem.used() > MEM_SOFT;
 function trim(max) {
   while (cacheBytes > max && cache.size) {
     const [k, old] = cache.entries().next().value;

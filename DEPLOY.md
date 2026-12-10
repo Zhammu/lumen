@@ -1,0 +1,70 @@
+# Deploying WatchRoom
+
+WatchRoom is one Node.js server. It serves the website, runs the rooms over WebSockets, relays
+web videos, and (for Web mode) drives its own headless Chrome. Everything runs in one process,
+on one port.
+
+## Prompt to give an AI (copy all of this)
+
+> Deploy this Node.js app ("WatchRoom", the files in this zip) to a host so it is reachable on a
+> public HTTPS address. Read DEPLOY.md first; these are hard requirements, please follow them:
+>
+> - It is a long-running Node server (Node 22; at least 20.3): `npm ci` then `npm start`
+>   (`node server.js`). It listens on the `PORT` environment variable, on 0.0.0.0. The health
+>   check is `GET /api/health`.
+> - It needs **WebSockets** on the same port (paths `/ws` and `/webws`). Serverless or static
+>   hosting (Vercel functions, Netlify, Cloudflare Pages, GitHub Pages) will NOT work.
+> - Run exactly **one instance**: rooms live in memory. No autoscaling to several copies, and no
+>   load balancer splitting users between copies.
+> - It must be served over **HTTPS** (service worker, push notifications and "install app" need it).
+> - **Web mode needs Chrome or Chromium on the server.** The easiest way is the included
+>   `Dockerfile` (it installs Chromium). Without Docker on Linux, `npm ci` downloads Chrome's
+>   headless browser into `./.chrome`, but the machine needs Chrome's system libraries: on
+>   Debian/Ubuntu install the `chromium` package (or set `CHROME_PATH` to an existing Chrome).
+> - Memory: 1 GB or more is best. 512 MB works: the app finds its container's memory limit and
+>   closes Chrome before going over it (set `MEM_LIMIT_MB` if the host doesn't expose a limit).
+> - Set the environment variable `VAPID_SEED` to a long random string and never change it
+>   afterwards (Home notifications depend on it). If I give you the old value, use that one.
+> - Set `PUBLIC_URL` to the final https address of the site.
+> - No database and no disk needed. Optional: mount a persistent volume at `/app/data`
+>   (Docker) or `./data` so notification sign-ups survive restarts (they also restore themselves).
+> - When it's live, open the site, create a room, and check that `/api/health` answers
+>   `{"ok":true,...}` and `/api/web` answers `{"available":true}`.
+>
+> Tell me the final URL, and anything I must do myself (sign-in, payment, verification).
+
+## Good hosts for it
+
+| Host | Notes |
+| --- | --- |
+| **Render** (current) | `render.yaml` included. Free plan = 512 MB / 0.1 CPU: works, but Web mode is slow there. |
+| **Railway** | Deploys the `Dockerfile` directly. Pick a plan with 1 GB+. |
+| **Fly.io** | `fly launch` uses the `Dockerfile`. Use one machine, 1 GB RAM. |
+| **Koyeb** | Docker deploy; free tier is 512 MB. |
+| **Google Cloud Run** | Docker; set min/max instances to 1, 1 GB, "CPU always allocated", session affinity on. |
+| **Any VPS** (Hetzner, DigitalOcean, Oracle Cloud free ARM) | `docker build -t watchroom . && docker run -d -p 80:3000 -e VAPID_SEED=... watchroom`, with a reverse proxy (Caddy) for HTTPS. Most room for Web mode. |
+
+Not suitable: Vercel, Netlify, Cloudflare Pages/Workers, GitHub Pages (no long-running server
+or WebSockets).
+
+## Environment variables
+
+| Name | What it does |
+| --- | --- |
+| `PORT` | Port to listen on (default 3000). Most hosts set it. |
+| `VAPID_SEED` | Secret that Home notification keys come from. Set once, never change. Without it a random one is kept in `data/seed` (lost on hosts with no disk, so set it). |
+| `PUBLIC_URL` | The site's https address (used in notifications). |
+| `CHROME_PATH` | Path to Chrome/Chromium if it isn't found by itself (the Dockerfile sets `/usr/bin/chromium`). |
+| `MEM_LIMIT_MB` | The server's memory in MB, if the host doesn't show its limit. Turns on the memory guard. |
+| `SMALL_SERVER` | `1` = lean mode (smaller video store, lighter Chrome) on a small server. On by itself at 1.5 GB or less. |
+| `RELAY_CACHE_MB` | How much video the relay keeps in memory (default 40 on small servers, 300 otherwise). |
+| `WATCHROOM_GET_CHROME` | `1` = always download Chrome's headless browser while installing, `0` = never. |
+
+## Run it on your own computer
+
+```
+npm install
+npm start
+```
+
+Open http://localhost:3000. Web mode uses the Chrome or Edge installed on the computer.

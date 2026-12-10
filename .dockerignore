@@ -1,0 +1,8 @@
+node_modules
+.chrome
+.git
+.claude
+data
+*.log
+.env
+*.zip

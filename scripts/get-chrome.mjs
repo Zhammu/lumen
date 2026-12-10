@@ -1,12 +1,19 @@
-// Web mode needs a Chrome on the server. Hosts like Render have none, so while the app is built
-// there, fetch Chrome's headless browser into ./.chrome (it ships with the app).
-// Runs after `npm install`; on a computer that has Chrome or Edge it does nothing.
+// Web mode needs a Chrome on the server. Hosts like Render (and most Linux servers) have none,
+// so while the app is installed there, fetch Chrome's headless browser into ./.chrome.
+// Runs after `npm install`; where Chrome, Chromium or Edge is already installed it does nothing.
+// Force it with WATCHROOM_GET_CHROME=1, skip it with WATCHROOM_GET_CHROME=0.
 import path from 'node:path';
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
 const onRender = !!process.env.RENDER || process.cwd().startsWith('/opt/render');
-if (!onRender && !process.env.WATCHROOM_GET_CHROME) process.exit(0);
+const have = [process.env.CHROME_PATH, '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium']
+  .some((p) => { try { return p && fs.statSync(p).isFile(); } catch { return false; } });
+const want = process.env.WATCHROOM_GET_CHROME;
+if (want === '0') process.exit(0);
+// a Linux server without a browser (Windows and Mac computers use the installed Chrome or Edge)
+const need = onRender || want === '1' || (process.platform === 'linux' && !have);
+if (!need) process.exit(0);
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const cacheDir = path.join(root, '.chrome');
 try {

@@ -41,7 +41,7 @@ const keys = (() => {
   }
 })();
 const boxKey = crypto.createHash('sha256').update('watchroom-roster:' + seed).digest();
-const subject = process.env.RENDER_EXTERNAL_URL || 'https://github.com/Zhammu/lumen';
+const subject = process.env.PUBLIC_URL || process.env.RENDER_EXTERNAL_URL || 'https://github.com/Zhammu/lumen';
 
 // ---- who wants what: dev -> { dev, home, sub, at }; home null = they removed their Home ----
 /** @type {Map<string, {dev: string, home: string|null, was?: string|null, sub: any, at: number}>} */

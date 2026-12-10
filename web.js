@@ -5,7 +5,8 @@
 
 const fs = require('fs');
 const path = require('path');
-const HOSTED = !!process.env.RENDER;
+const mem = require('./memory');
+const HOSTED = mem.SMALL; // a small server: lean Chrome, closed as soon as it isn't needed
 const relay = require('./relay');
 
 let puppeteer = null;
@@ -263,8 +264,10 @@ async function getBrowser() {
   if (!puppeteer || !exe) throw new Error('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.');
   launching = (async () => {
     const shell = /chrome-headless-shell/i.test(exe);
-    // a hosted server (a container, small memory): no sandbox there, and keep Chrome lean
-    const hosted = !!process.env.RENDER || shell;
+    // a hosted server (a container, small memory): keep Chrome lean
+    const hosted = HOSTED || shell;
+    // Chrome's sandbox can't run as root (Docker, most servers)
+    const noSandbox = hosted || (process.platform === 'linux' && process.getuid?.() === 0);
     const b = await puppeteer.launch({
       executablePath: exe,
       headless: shell ? 'shell' : true,
@@ -272,10 +275,12 @@ async function getBrowser() {
       args: [
         '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
         // every frame in one process: the catcher then sees inside embedded players too
-        '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter', '--disable-site-isolation-trials',
+        // (one --disable-features only: Chrome keeps just the last one given)
+        '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter' + (hosted ? ',OptimizationHints' : ''), '--disable-site-isolation-trials',
         '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
         '--window-size=1280,800',
-        ...(hosted ? ['--no-sandbox', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--disable-site-isolation-trials', '--disable-features=site-per-process,MediaRouter,OptimizationHints,Translate', '--js-flags=--max-old-space-size=160'] : []),
+        ...(noSandbox ? ['--no-sandbox'] : []),
+        ...(hosted ? ['--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=160'] : []),
       ],
     });
     desktopUA = (await b.userAgent()).replace(/HeadlessChrome/g, 'Chrome');
@@ -297,17 +302,12 @@ function maybeCloseBrowser() {
 // Render's free server has 512 MB for everything: this app, Chrome and the video pieces. Going
 // over it kills the whole server (everyone's room drops). So, close to the limit: first the
 // relay lets go of its stored pieces, then Chrome is shut (the web window says why).
-function usedMemory() {
-  const read = (f, re) => { try { const m = re.exec(fs.readFileSync(f, 'utf8')); return m ? +m[1] : 0; } catch { return 0; } };
-  return read('/sys/fs/cgroup/memory.stat', /^anon (\d+)/m) // cgroup v2: the whole container
-    || read('/sys/fs/cgroup/memory/memory.stat', /^total_rss (\d+)/m) // cgroup v1
-    || process.memoryUsage().rss;
-}
-const MB = 1024 * 1024;
-const MEM_SHED = (+process.env.MEM_SHED_MB || 360) * MB;
-const MEM_KILL = (+process.env.MEM_KILL_MB || 420) * MB;
+const usedMemory = mem.used, MB = mem.MB;
+// with 512 MB: pieces dropped at about 360 MB, Chrome shut at about 420 MB
+const MEM_SHED = +process.env.MEM_SHED_MB * MB || mem.LIMIT * 0.7;
+const MEM_KILL = +process.env.MEM_KILL_MB * MB || mem.LIMIT * 0.82;
 let memLogAt = 0, memLogged = 0;
-if (HOSTED) setInterval(() => {
+if (MEM_KILL > 0) setInterval(() => {
   const used = usedMemory();
   if (Math.abs(used - memLogged) > 40 * MB || Date.now() - memLogAt > 5 * 60 * 1000) {
     memLogged = used; memLogAt = Date.now();
