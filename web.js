@@ -5,6 +5,7 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const mem = require('./memory');
 const HOSTED = mem.SMALL; // a small server: lean Chrome, closed as soon as it isn't needed
 const relay = require('./relay');
@@ -258,9 +259,25 @@ function bundledChrome() {
 
 // A Chromium made for servers with nothing installed (no system libraries needed): ships inside
 // the app (node_modules), so Web mode works on any Linux host, however the host builds the app.
-let sparticuz = null;
-if (process.platform === 'linux') { try { const m = require('@sparticuz/chromium'); sparticuz = m.default || m; } catch {} }
+let sparticuz = null, sparticuzMod = null;
+if (process.platform === 'linux') { try { sparticuzMod = require('@sparticuz/chromium'); sparticuz = sparticuzMod.default || sparticuzMod; } catch {} }
 let lastLaunchError = '';
+
+// That Chromium unpacks the system libraries it needs (libnss3 and others) only on Amazon's
+// servers. Elsewhere (Google Cloud Run, slim Docker images…) they're missing and it can't start,
+// so unpack them on every Linux server, and point Chromium at them.
+let serverLibs = null;
+function serverChromiumLibs() {
+  if (!serverLibs) serverLibs = (async () => {
+    try {
+      const bin = path.join(path.dirname(require.resolve('@sparticuz/chromium')), '..', 'bin');
+      const pack = path.join(bin, 'al2023.tar.br');
+      if (fs.existsSync(pack) && sparticuzMod.inflate) await sparticuzMod.inflate(pack);
+      if (sparticuzMod.setupLambdaEnvironment) sparticuzMod.setupLambdaEnvironment(path.join(os.tmpdir(), 'al2023', 'lib'));
+    } catch (e) { console.warn('web: could not unpack the server Chromium libraries:', e.message); }
+  })();
+  return serverLibs;
+}
 
 // Browsers to try, best first: one installed on the machine (or CHROME_PATH), the one fetched
 // while installing (./.chrome), then the built-in server Chromium.
@@ -299,6 +316,7 @@ async function getBrowser() {
 
 async function launchChrome(c) {
   const server = c.kind === 'server';
+  if (server) await serverChromiumLibs();
   const exe = server ? await sparticuz.executablePath() : c.exe;
   const shell = server || c.kind === 'shell';
   // a hosted server (a container, small memory): keep Chrome lean
@@ -780,4 +798,11 @@ function why() {
   return '';
 }
 
-module.exports = { attach, available, why, webSessions };
+// the browser's own error, short (for /api/web: tells what is missing on a new host)
+function whyDetail() {
+  const lines = String(lastLaunchError || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  const hit = lines.find((l) => /error while loading|cannot open|No such file|not found|ENOENT|EACCES|crash|Failed to launch|Timed out/i.test(l)) || lines[0] || '';
+  return hit.replace(/\/(home|root|Users)\/[^\s/]+/g, '/$1/…').slice(0, 300);
+}
+
+module.exports = { attach, available, why, whyDetail, webSessions };
