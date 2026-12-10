@@ -289,8 +289,41 @@ async function getBrowser() {
 function maybeCloseBrowser() {
   clearTimeout(closeT);
   if (webSessions.size) return;
-  closeT = setTimeout(() => { if (!webSessions.size && browser) { browser.close().catch(() => {}); browser = null; } }, 3 * 60 * 1000);
+  // a small hosted server shuts Chrome at once: its memory is needed for the room's video
+  closeT = setTimeout(() => { if (!webSessions.size && browser) { browser.close().catch(() => {}); browser = null; } }, HOSTED ? 2000 : 3 * 60 * 1000);
 }
+
+// ---------------- memory guard (small hosted servers) ----------------
+// Render's free server has 512 MB for everything: this app, Chrome and the video pieces. Going
+// over it kills the whole server (everyone's room drops). So, close to the limit: first the
+// relay lets go of its stored pieces, then Chrome is shut (the web window says why).
+function usedMemory() {
+  const read = (f, re) => { try { const m = re.exec(fs.readFileSync(f, 'utf8')); return m ? +m[1] : 0; } catch { return 0; } };
+  return read('/sys/fs/cgroup/memory.stat', /^anon (\d+)/m) // cgroup v2: the whole container
+    || read('/sys/fs/cgroup/memory/memory.stat', /^total_rss (\d+)/m) // cgroup v1
+    || process.memoryUsage().rss;
+}
+const MB = 1024 * 1024;
+const MEM_SHED = (+process.env.MEM_SHED_MB || 360) * MB;
+const MEM_KILL = (+process.env.MEM_KILL_MB || 420) * MB;
+let memLogAt = 0, memLogged = 0;
+if (HOSTED) setInterval(() => {
+  const used = usedMemory();
+  if (Math.abs(used - memLogged) > 40 * MB || Date.now() - memLogAt > 5 * 60 * 1000) {
+    memLogged = used; memLogAt = Date.now();
+    console.log(`memory: ${Math.round(used / MB)} MB in use (app ${Math.round(process.memoryUsage().rss / MB)} MB, chrome ${browser ? 'open' : 'closed'})`);
+  }
+  if (used > MEM_SHED) relay.shed();
+  if (used > MEM_KILL && browser) {
+    console.log('memory: near the limit, closing the web browser');
+    for (const ws of [...webSessions.values()]) {
+      ws.sendJson({ t: 'error', error: 'The web window closed: the server was running out of memory. Your video keeps playing.' });
+      ws.close();
+    }
+    const b = browser; browser = null;
+    b.close().catch(() => {});
+  }
+}, 1500).unref();
 
 // New tabs are nearly always ads: close them, and tell the person.
 async function onTarget(t) {
@@ -697,8 +730,8 @@ function attach(ws, { cid, ok }) {
     s.stopCast();
     // the window closed: stop the page's sound/video, keep the page for a while in case it's reopened
     if (s.page) for (const fr of s.page.frames()) fr.evaluate(PAUSE).catch(() => {});
-    // (a small hosted server closes it sooner: Chrome's memory is needed for the room's video)
-    s.killT = setTimeout(() => s.close(), (HOSTED ? 3 : 10) * 60 * 1000);
+    // (a small hosted server closes it at once: Chrome's memory is needed for the room's video)
+    s.killT = setTimeout(() => s.close(), HOSTED ? 15 * 1000 : 10 * 60 * 1000);
   });
 }
 const clampInt = (v, a, b, d) => (Number.isFinite(+v) ? Math.min(b, Math.max(a, Math.round(+v))) : d);

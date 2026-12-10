@@ -372,4 +372,7 @@ async function probe(s, target) {
   return { type: 'file', url };
 }
 
-module.exports = { create, get, via, handle, probe, privateHost, sessions };
+// the server is short of memory: let go of every stored piece (they're fetched again if needed)
+function shed() { if (cacheBytes) { cache.clear(); cacheBytes = 0; } }
+
+module.exports = { create, get, via, handle, probe, privateHost, sessions, shed };
