@@ -1534,10 +1534,20 @@
     else if (kind === 'web') openWeb();
   }
   async function openWeb() {
-    // asked each time until it works (the server may still be getting its browser ready)
-    let why = '';
-    if (!webOk) { try { const j = await (await fetch('/api/web')).json(); webOk = j.available; why = j.why || ''; } catch { webOk = false; } }
-    if (!webOk) { toast(why || 'Web mode isn’t available on this server right now.'); return; }
+    // Asked each time until it works. A server that is waking up or restarting doesn't answer
+    // for a few seconds: wait for it instead of saying Web mode can't run.
+    let why = '', answered = false;
+    for (let i = 0; i < 8 && !webOk && !answered; i++) {
+      if (i === 1) toast('Waking up the server for Web mode…');
+      if (i) await new Promise((ok) => setTimeout(ok, 3000));
+      try {
+        const r = await fetch('/api/web', { cache: 'no-store' });
+        if (!r.ok) continue;
+        const j = await r.json();
+        webOk = !!j.available; why = j.why || ''; answered = true;
+      } catch {}
+    }
+    if (!webOk) { toast(answered ? why || 'Web mode isn’t available on this server.' : 'The server didn’t answer. Try Web again in a moment.'); return; }
     WebWin.open();
   }
 
