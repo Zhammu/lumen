@@ -265,7 +265,7 @@ const server = http.createServer(async (req, res) => {
       res.end(data);
     });
   }
-  if (p === '/api/web') return json(res, 200, { available: web.available() });
+  if (p === '/api/web') return json(res, 200, { available: web.available(), why: web.why() });
 
   if (p === '/api/health') return json(res, 200, { ok: true, rooms: rooms.size });
   if (p === '/api/push/key') return json(res, 200, { key: push.publicKey, enabled: push.enabled });

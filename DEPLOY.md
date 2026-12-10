@@ -17,10 +17,11 @@ on one port.
 > - Run exactly **one instance**: rooms live in memory. No autoscaling to several copies, and no
 >   load balancer splitting users between copies.
 > - It must be served over **HTTPS** (service worker, push notifications and "install app" need it).
-> - **Web mode needs Chrome or Chromium on the server.** The easiest way is the included
->   `Dockerfile` (it installs Chromium). Without Docker on Linux, `npm ci` downloads Chrome's
->   headless browser into `./.chrome`, but the machine needs Chrome's system libraries: on
->   Debian/Ubuntu install the `chromium` package (or set `CHROME_PATH` to an existing Chrome).
+> - **Web mode runs a browser on the server.** Nothing extra is needed on Linux: the app ships
+>   its own server Chromium (`@sparticuz/chromium`, an optional dependency). So install
+>   dependencies normally (`npm ci`, NOT `--omit=optional` and NOT `--ignore-scripts`), and keep
+>   `node_modules` in what gets deployed. The included `Dockerfile` (system Chromium) also works.
+>   `/tmp` must be writable (the server Chromium unpacks itself there on first use).
 > - Memory: 1 GB or more is best. 512 MB works: the app finds its container's memory limit and
 >   closes Chrome before going over it (set `MEM_LIMIT_MB` if the host doesn't expose a limit).
 > - Set the environment variable `VAPID_SEED` to a long random string and never change it
@@ -29,7 +30,10 @@ on one port.
 > - No database and no disk needed. Optional: mount a persistent volume at `/app/data`
 >   (Docker) or `./data` so notification sign-ups survive restarts (they also restore themselves).
 > - When it's live, open the site, create a room, and check that `/api/health` answers
->   `{"ok":true,...}` and `/api/web` answers `{"available":true}`.
+>   `{"ok":true,...}` and `/api/web` answers `{"available":true,"why":""}`. Then press **Web** in
+>   a room: a browser window must open inside the page. If it says it couldn't start its
+>   browser, read the server log lines starting with `web:` and fix that (usually: deploy with the
+>   Dockerfile instead).
 >
 > Tell me the final URL, and anything I must do myself (sign-in, payment, verification).
 
@@ -55,7 +59,7 @@ or WebSockets).
 | `PORT` | Port to listen on (default 3000). Most hosts set it. |
 | `VAPID_SEED` | Secret that Home notification keys come from. Set once, never change. Without it a random one is kept in `data/seed` (lost on hosts with no disk, so set it). |
 | `PUBLIC_URL` | The site's https address (used in notifications). |
-| `CHROME_PATH` | Path to Chrome/Chromium if it isn't found by itself (the Dockerfile sets `/usr/bin/chromium`). |
+| `CHROME_PATH` | Path to Chrome/Chromium to use first (the Dockerfile sets `/usr/bin/chromium`). Without it, Linux servers use the built-in server Chromium. |
 | `MEM_LIMIT_MB` | The server's memory in MB, if the host doesn't show its limit. Turns on the memory guard. |
 | `SMALL_SERVER` | `1` = lean mode (smaller video store, lighter Chrome) on a small server. On by itself at 1.5 GB or less. |
 | `RELAY_CACHE_MB` | How much video the relay keeps in memory (default 40 on small servers, 300 otherwise). |
@@ -70,3 +74,12 @@ npm start
 ```
 
 Open http://localhost:3000. Web mode uses the Chrome or Edge installed on the computer.
+
+## If Web mode says it can't run
+
+- **"needs a browser on the server"**: `node_modules/@sparticuz/chromium` is missing. Install
+  with plain `npm ci` / `npm install` (optional dependencies included) and deploy `node_modules`.
+- **"couldn't start its browser"**: the server log has a line starting with `web:` saying why.
+  Deploying with the `Dockerfile` (it installs Chromium and its libraries) fixes nearly all cases.
+- Web mode can't run inside the visitor's own browser alone: a web page isn't allowed to see
+  another site's video links. That's why the server runs its own browser.

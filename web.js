@@ -256,33 +256,38 @@ function bundledChrome() {
   return bundled;
 }
 
+// A Chromium made for servers with nothing installed (no system libraries needed): ships inside
+// the app (node_modules), so Web mode works on any Linux host, however the host builds the app.
+let sparticuz = null;
+if (process.platform === 'linux') { try { const m = require('@sparticuz/chromium'); sparticuz = m.default || m; } catch {} }
+let lastLaunchError = '';
+
+// Browsers to try, best first: one installed on the machine (or CHROME_PATH), the one fetched
+// while installing (./.chrome), then the built-in server Chromium.
+function chromeChoices() {
+  const out = [];
+  const exe = findChrome();
+  if (exe) out.push({ exe, kind: /chrome-headless-shell/i.test(exe) ? 'shell' : 'full' });
+  if (sparticuz) out.push({ kind: 'server' });
+  return out;
+}
+
 let browser = null, launching = null, desktopUA = '', closeT = null;
 async function getBrowser() {
   if (browser && browser.connected) return browser;
   if (launching) return launching;
-  const exe = findChrome();
-  if (!puppeteer || !exe) throw new Error('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.');
+  const choices = chromeChoices();
+  if (!puppeteer || !choices.length) throw new Error('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.');
   launching = (async () => {
-    const shell = /chrome-headless-shell/i.test(exe);
-    // a hosted server (a container, small memory): keep Chrome lean
-    const hosted = HOSTED || shell;
-    // Chrome's sandbox can't run as root (Docker, most servers) or in many containers
-    const noSandbox = hosted || process.env.CHROME_NO_SANDBOX === '1' || (process.platform === 'linux' && process.getuid?.() === 0);
-    const b = await puppeteer.launch({
-      executablePath: exe,
-      headless: shell ? 'shell' : true,
-      defaultViewport: null,
-      args: [
-        '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
-        // every frame in one process: the catcher then sees inside embedded players too
-        // (one --disable-features only: Chrome keeps just the last one given)
-        '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter' + (hosted ? ',OptimizationHints' : ''), '--disable-site-isolation-trials',
-        '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
-        '--window-size=1280,800',
-        ...(noSandbox ? ['--no-sandbox'] : []),
-        ...(hosted ? ['--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=160'] : []),
-      ],
-    });
+    let b, err;
+    for (const c of choices) {
+      try { b = await launchChrome(c); break; } catch (e) {
+        err = e;
+        console.warn(`web: couldn't start ${c.exe || 'the built-in server Chromium'}: ${String(e.message || e).split('\n')[0]}`);
+      }
+    }
+    if (!b) { lastLaunchError = String(err?.message || err || ''); throw new Error('Web mode couldn’t start its browser on this server.'); }
+    lastLaunchError = '';
     desktopUA = (await b.userAgent()).replace(/HeadlessChrome/g, 'Chrome');
     b.on('disconnected', () => { if (browser === b) browser = null; for (const s of webSessions.values()) s.dead(); });
     b.on('targetcreated', onTarget);
@@ -290,6 +295,34 @@ async function getBrowser() {
     return b;
   })();
   try { return await launching; } finally { launching = null; }
+}
+
+async function launchChrome(c) {
+  const server = c.kind === 'server';
+  const exe = server ? await sparticuz.executablePath() : c.exe;
+  const shell = server || c.kind === 'shell';
+  // a hosted server (a container, small memory): keep Chrome lean
+  const hosted = HOSTED || shell;
+  // Chrome's sandbox can't run as root (Docker, most servers) or in many containers
+  const noSandbox = hosted || process.env.CHROME_NO_SANDBOX === '1' || (process.platform === 'linux' && process.getuid?.() === 0);
+  return puppeteer.launch({
+    executablePath: exe,
+    headless: shell ? 'shell' : true,
+    defaultViewport: null,
+    timeout: 60000,
+    args: [
+      '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
+      // every frame in one process: the catcher then sees inside embedded players too
+      // (one --disable-features only: Chrome keeps just the last one given)
+      '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter' + (hosted ? ',OptimizationHints' : ''), '--disable-site-isolation-trials',
+      '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
+      '--window-size=1280,800',
+      ...(noSandbox ? ['--no-sandbox'] : []),
+      // the server Chromium draws with its own software graphics, and has no zygote helper
+      ...(server ? ['--disable-setuid-sandbox', '--no-zygote', '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--in-process-gpu', '--font-render-hinting=none'] : []),
+      ...(hosted ? [...(server ? [] : ['--disable-gpu']), '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=1', '--js-flags=--max-old-space-size=160'] : []),
+    ],
+  });
 }
 function maybeCloseBrowser() {
   clearTimeout(closeT);
@@ -736,6 +769,15 @@ function attach(ws, { cid, ok }) {
 }
 const clampInt = (v, a, b, d) => (Number.isFinite(+v) ? Math.min(b, Math.max(a, Math.round(+v))) : d);
 
-const available = () => !!(puppeteer && findChrome());
+const available = () => !!(puppeteer && chromeChoices().length);
+// why Web mode can't run here (shown to people instead of a vague message)
+function why() {
+  if (!puppeteer) return 'Web mode isn’t installed on this server (run npm install).';
+  if (!chromeChoices().length) return process.platform === 'linux'
+    ? 'Web mode needs a browser on the server: reinstall with npm install (it adds one), or deploy with the Dockerfile.'
+    : 'Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.';
+  if (lastLaunchError) return 'Web mode couldn’t start its browser on this server. Deploy with the Dockerfile (it includes Chromium).';
+  return '';
+}
 
-module.exports = { attach, available, webSessions };
+module.exports = { attach, available, why, webSessions };

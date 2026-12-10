@@ -1534,8 +1534,10 @@
     else if (kind === 'web') openWeb();
   }
   async function openWeb() {
-    if (webOk === null) { try { webOk = (await (await fetch('/api/web')).json()).available; } catch { webOk = false; } }
-    if (!webOk) { toast('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.'); return; }
+    // asked each time until it works (the server may still be getting its browser ready)
+    let why = '';
+    if (!webOk) { try { const j = await (await fetch('/api/web')).json(); webOk = j.available; why = j.why || ''; } catch { webOk = false; } }
+    if (!webOk) { toast(why || 'Web mode isn’t available on this server right now.'); return; }
     WebWin.open();
   }
 
