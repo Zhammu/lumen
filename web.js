@@ -266,8 +266,8 @@ async function getBrowser() {
     const shell = /chrome-headless-shell/i.test(exe);
     // a hosted server (a container, small memory): keep Chrome lean
     const hosted = HOSTED || shell;
-    // Chrome's sandbox can't run as root (Docker, most servers)
-    const noSandbox = hosted || (process.platform === 'linux' && process.getuid?.() === 0);
+    // Chrome's sandbox can't run as root (Docker, most servers) or in many containers
+    const noSandbox = hosted || process.env.CHROME_NO_SANDBOX === '1' || (process.platform === 'linux' && process.getuid?.() === 0);
     const b = await puppeteer.launch({
       executablePath: exe,
       headless: shell ? 'shell' : true,

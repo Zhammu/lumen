@@ -40,6 +40,7 @@ on one port.
 | **Render** (current) | `render.yaml` included. Free plan = 512 MB / 0.1 CPU: works, but Web mode is slow there. |
 | **Railway** | Deploys the `Dockerfile` directly. Pick a plan with 1 GB+. |
 | **Fly.io** | `fly launch` uses the `Dockerfile`. Use one machine, 1 GB RAM. |
+| **Hugging Face Spaces** (free, 16 GB) | Docker Space with the two files in `huggingface/`; add `VAPID_SEED` as a secret. Sleeps after 2 days without visitors. |
 | **Koyeb** | Docker deploy; free tier is 512 MB. |
 | **Google Cloud Run** | Docker; set min/max instances to 1, 1 GB, "CPU always allocated", session affinity on. |
 | **Any VPS** (Hetzner, DigitalOcean, Oracle Cloud free ARM) | `docker build -t watchroom . && docker run -d -p 80:3000 -e VAPID_SEED=... watchroom`, with a reverse proxy (Caddy) for HTTPS. Most room for Web mode. |
@@ -58,6 +59,7 @@ or WebSockets).
 | `MEM_LIMIT_MB` | The server's memory in MB, if the host doesn't show its limit. Turns on the memory guard. |
 | `SMALL_SERVER` | `1` = lean mode (smaller video store, lighter Chrome) on a small server. On by itself at 1.5 GB or less. |
 | `RELAY_CACHE_MB` | How much video the relay keeps in memory (default 40 on small servers, 300 otherwise). |
+| `CHROME_NO_SANDBOX` | `1` = run Chrome without its sandbox (needed in many containers). |
 | `WATCHROOM_GET_CHROME` | `1` = always download Chrome's headless browser while installing, `0` = never. |
 
 ## Run it on your own computer
