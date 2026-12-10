@@ -557,6 +557,12 @@
       const label = { play: 'resumed', pause: 'paused', seek: 'jumped to ' + fmt(S.pos) }[S.action];
       if (label) { toast(`${S.by} ${label}`); if (isFs()) showFsMsg({ sys: true, text: `${S.by} ${label}` }); } // the toast is hidden behind a fullscreen video
     }
+    if (!initial && S.action === 'lang' && prevAction !== S.rev) {
+      applyAudioPick();
+      if (!initial && S.audioPick) toast(`${S.by === myName ? 'You' : S.by} switched the language to ${langLabel(S.audioPick)}`);
+      return; // the playback itself didn't change
+    }
+    renderSettingsBtn();
     driftWin.length = 0; badCount = 0; holdUntil = 0;
     scheduleStart();
     renderNowPlaying();
@@ -863,6 +869,8 @@
                 else if (d.type === Hls.ErrorTypes.MEDIA_ERROR && recover++ < 6) hls.recoverMediaError();
                 else fail();
               });
+              hls.on(Hls.Events.MANIFEST_PARSED, () => { api.applyQuality(); tracksChanged(); });
+              hls.on(Hls.Events.AUDIO_TRACKS_UPDATED, tracksChanged);
               hls.loadSource(src);
               hls.attachMedia(v);
               api.music(isMusic());
@@ -876,6 +884,7 @@
             try { dash.updateSettings(DASH_SMOOTH); } catch {}
             dash.initialize(v, src, false);
             dash.on('error', () => fail());
+            dash.on('streamInitialized', tracksChanged);
             return;
           }
           v.src = src; // files, and HLS on Safari (built in)
@@ -893,8 +902,44 @@
       music(on) {
         if (!hls) return;
         try {
-          hls.autoLevelCapping = on ? 0 : -1;
-          if (on && hls.levels?.length && hls.currentLevel > 0 && v.readyState >= 3) hls.nextLevel = 0;
+          if (on) { hls.autoLevelCapping = 0; if (hls.levels?.length && hls.currentLevel > 0 && v.readyState >= 3) hls.nextLevel = 0; }
+          else api.applyQuality();
+        } catch {}
+      },
+      // ---- sound languages (the room's pick) and quality (each person's own) ----
+      audioTracks() {
+        try {
+          if (hls) return (hls.audioTracks || []).map((t, i) => ({ i, name: t.name || '', lang: t.lang || '' }));
+          if (dash) return (dash.getTracksFor('audio') || []).map((t, i) => ({ i, name: (t.labels && t.labels[0] && (t.labels[0].text || t.labels[0])) || '', lang: t.lang || '', t }));
+        } catch {}
+        return [];
+      },
+      audioIndex() {
+        try {
+          if (hls) return hls.audioTrack;
+          if (dash) { const cur = dash.getCurrentTrackFor('audio'), list = dash.getTracksFor('audio') || []; return list.indexOf(cur); }
+        } catch {}
+        return -1;
+      },
+      setAudio(i) {
+        try {
+          if (hls && hls.audioTrack !== i) hls.audioTrack = i;
+          if (dash) { const t = (dash.getTracksFor('audio') || [])[i]; if (t && t !== dash.getCurrentTrackFor('audio')) dash.setCurrentTrack(t); }
+        } catch {}
+      },
+      heights() {
+        if (!hls || !hls.levels) return [];
+        return [...new Set(hls.levels.map((l) => l.height).filter((h) => h > 0))].sort((a, b) => b - a);
+      },
+      applyQuality() {
+        if (!hls || isMusic()) return;
+        try {
+          const max = +store.get('lumen:maxh', 0) || 0;
+          if (!max) { hls.autoLevelCapping = -1; return; }
+          let cap = -1;
+          hls.levels.forEach((l, i) => { if (l.height && l.height <= max && (cap < 0 || l.height >= hls.levels[cap].height)) cap = i; });
+          hls.autoLevelCapping = cap;
+          if (cap >= 0 && hls.currentLevel > cap) hls.nextLevel = cap;
         } catch {}
       },
       isLive: () => !!(hls && hls.levels?.length && hls.levels[hls.currentLevel >= 0 ? hls.currentLevel : 0]?.details?.live) || v.duration === Infinity,
@@ -936,6 +981,77 @@
     };
     return api;
   })();
+
+  // ---------------- language & quality (web streams) ----------------
+  // Several sound languages: the room picks one, so everyone hears the same. Quality is each
+  // person's own (their connection), remembered in this browser. Like YuvaCast's pickers.
+  const sameLang = (a, b) => {
+    const x = (a.lang || '').toLowerCase().split('-')[0], y = (b.lang || '').toLowerCase().split('-')[0];
+    if (x && y && x !== 'und' && y !== 'und') return x === y;
+    return langLabel(a).toLowerCase() === langLabel(b).toLowerCase();
+  };
+  function langLabel(t) {
+    const n = (t.name || '').trim(), l = (t.lang || '').trim();
+    let fromLang = '';
+    try { if (l) fromLang = new Intl.DisplayNames(['en'], { type: 'language' }).of(l) || ''; } catch {}
+    if (fromLang.toLowerCase() === l.toLowerCase()) fromLang = '';
+    if (n && n.toLowerCase() !== l.toLowerCase() && !/^(audio|track|stereo|default|und|mul)\s*\d*$/i.test(n)) return n;
+    return fromLang || n || l || 'Sound';
+  }
+  function webStream() { return player === hv && S?.kind === 'web'; }
+  function tracksChanged() {
+    applyAudioPick();
+    // the person who started the video brings their usual language, if this video has it
+    const tracks = hv.audioTracks();
+    if (tracks.length > 1 && S && !S.audioPick && S.picker === myName) {
+      let fav = null; try { fav = JSON.parse(store.get('lumen:lang', 'null')); } catch {}
+      if (fav && tracks.some((t) => sameLang(t, fav))) send({ t: 'lang', name: fav.name || '', lang: fav.lang || '' });
+    }
+    renderSettingsBtn();
+  }
+  function applyAudioPick() {
+    if (!webStream() || !S?.audioPick) return;
+    const i = hv.audioTracks().findIndex((t) => sameLang(t, S.audioPick));
+    if (i >= 0) hv.setAudio(i);
+  }
+  function renderSettingsBtn() {
+    const show = webStream() && (hv.audioTracks().length > 1 || hv.heights().length > 1);
+    $('#setBtn').hidden = !show;
+    if (!show) closeSettings();
+  }
+  function closeSettings() { $('#setMenu').hidden = true; }
+  function openSettings() {
+    const menu = $('#setMenu');
+    if (!menu.hidden) return closeSettings();
+    menu.innerHTML = '';
+    const section = (title, items) => {
+      const h = document.createElement('div'); h.className = 'sm-head'; h.textContent = title; menu.append(h);
+      for (const it of items) {
+        const b = document.createElement('button');
+        b.type = 'button'; b.className = 'sm-item' + (it.on ? ' on' : '');
+        b.innerHTML = '<span></span><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>';
+        b.firstChild.textContent = it.label;
+        b.onclick = () => { it.pick(); closeSettings(); };
+        menu.append(b);
+      }
+    };
+    const tracks = hv.audioTracks();
+    if (tracks.length > 1) {
+      const cur = hv.audioIndex();
+      section('Language', tracks.map((t) => ({
+        label: langLabel(t), on: t.i === cur,
+        pick: () => { store.set('lumen:lang', JSON.stringify({ name: t.name, lang: t.lang })); send({ t: 'lang', name: t.name, lang: t.lang }); },
+      })));
+    }
+    const hs = hv.heights();
+    if (hs.length > 1) {
+      const max = +store.get('lumen:maxh', 0) || 0;
+      section('Quality (just you)', [{ label: 'Auto', on: !max, h: 0 }, ...hs.map((h) => ({ label: h + 'p', on: max === h, h }))].map((o) => ({
+        ...o, pick: () => { store.set('lumen:maxh', String(o.h)); hv.applyQuality(); toast(o.h ? `Quality: up to ${o.h}p` : 'Quality: Auto'); },
+      })));
+    }
+    menu.hidden = false;
+  }
 
   // Some videos accept arbitrary playback rates (smooth correction), others only 0.25 steps.
   // We don't test this up front (a test speed change is itself a hiccup): the first
@@ -1522,6 +1638,8 @@
     $('#backBtn').onclick = () => nudge(-10);
     $('#fwdBtn').onclick = () => nudge(10);
     $('#fsBtn').onclick = toggleFs;
+    $('#setBtn').onclick = (e) => { e.stopPropagation(); openSettings(); };
+    document.addEventListener('pointerdown', (e) => { if (!e.target.closest('.set-wrap')) closeSettings(); });
     // When the browser blocks playback, the tap has to land inside YouTube's own player
     // (a tap on our page can't unlock it). The overlay lets taps through to the player;
     // the page loses focus to it at that moment, so we nudge play from here too.

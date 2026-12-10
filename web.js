@@ -4,6 +4,7 @@
 // video the page loads. Picking one hands it to the relay, and the whole room plays it in sync.
 
 const fs = require('fs');
+const path = require('path');
 const relay = require('./relay');
 
 let puppeteer = null;
@@ -237,7 +238,20 @@ function findChrome() {
     '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
     '/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/snap/bin/chromium',
   ].filter(Boolean);
-  return c.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || null;
+  return c.find((p) => { try { return fs.statSync(p).isFile(); } catch { return false; } }) || bundledChrome();
+}
+// The headless Chrome fetched while the app was built (scripts/get-chrome.mjs), for hosts with none.
+let bundled;
+function bundledChrome() {
+  if (bundled !== undefined) return bundled;
+  bundled = null;
+  try {
+    const dir = path.join(__dirname, '.chrome');
+    const hit = fs.readdirSync(dir, { recursive: true }).map(String)
+      .filter((n) => /^chrome-headless-shell(\.exe)?$/.test(path.basename(n)) && fs.statSync(path.join(dir, n)).isFile()).sort().pop();
+    if (hit) bundled = path.join(dir, hit);
+  } catch {}
+  return bundled;
 }
 
 let browser = null, launching = null, desktopUA = '', closeT = null;
@@ -247,9 +261,12 @@ async function getBrowser() {
   const exe = findChrome();
   if (!puppeteer || !exe) throw new Error('Web mode needs Google Chrome or Microsoft Edge on the computer running WatchRoom.');
   launching = (async () => {
+    const shell = /chrome-headless-shell/i.test(exe);
+    // a hosted server (a container, small memory): no sandbox there, and keep Chrome lean
+    const hosted = !!process.env.RENDER || shell;
     const b = await puppeteer.launch({
       executablePath: exe,
-      headless: true,
+      headless: shell ? 'shell' : true,
       defaultViewport: null,
       args: [
         '--no-first-run', '--no-default-browser-check', '--mute-audio', '--autoplay-policy=no-user-gesture-required',
@@ -257,6 +274,7 @@ async function getBrowser() {
         '--disable-features=IsolateOrigins,site-per-process,Translate,MediaRouter', '--disable-site-isolation-trials',
         '--disable-blink-features=AutomationControlled', '--disable-dev-shm-usage', '--hide-scrollbars',
         '--window-size=1280,800',
+        ...(hosted ? ['--no-sandbox', '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--renderer-process-limit=2', '--js-flags=--max-old-space-size=256'] : []),
       ],
     });
     desktopUA = (await b.userAgent()).replace(/HeadlessChrome/g, 'Chrome');
@@ -401,6 +419,7 @@ class WebSession {
     // a new page: forget what the old one had (same site: keep only what is still fresh)
     if (sameDoc) { const cut = Date.now() - 2500; for (const [k, f] of this.finds) if (f.at < cut) this.finds.delete(k); }
     else this.finds.clear();
+    this.blobAt = 0; this.blobDur = 0;
     this.image = '';
     this.sendFinds();
     this.sendState();
@@ -453,6 +472,13 @@ class WebSession {
     const frame = typeof o.f === 'string' ? o.f : this.pageUrl;
     if (o.k === 'found') this.add(o.u, { referer: frame });
     else if (o.k === 'media') this.add(o.u, { referer: frame, duration: +o.d, ad: !!o.ad, playing: !!o.p });
+    // the page's player plays through a hidden (blob) link: remember that real content plays
+    else if (o.k === 'time' && !o.ad) {
+      const first = !this.blobAt || Date.now() - this.blobAt > 5000;
+      this.blobAt = Date.now();
+      if (+o.d > 0 && isFinite(+o.d)) this.blobDur = +o.d;
+      if (first) this.sendFindsSoon();
+    }
     else if (o.k === 'focus') this.sendJson({ t: 'focus', on: !!o.on });
   }
 
@@ -472,12 +498,34 @@ class WebSession {
     this.sendFinds();
   }
 
+  // Streams play through hidden "blob:" links, so the page can't say which one plays. When you
+  // switch server (or language) on the page, its player loads the new stream's list first, then
+  // its parts: the first stream of the newest burst is the one playing now (as in YuvaCast).
+  newestStream() {
+    const streams = [...this.finds.values()]
+      .filter((f) => kindOf(f.url) !== 'file' && !f.hardAd && !(f.adHits > f.contentHits) && !(f.duration > 0 && f.duration <= 61))
+      .sort((a, b) => a.at - b.at);
+    if (!streams.length) return null;
+    // a quality the player switches to later lives next to the first list: same server
+    const folder = (u) => { try { const x = new URL(u); return x.origin + x.pathname.replace(/[^/]*$/, ''); } catch { return u; } };
+    const firsts = [];
+    const seen = new Set();
+    for (const f of streams) { const k = folder(f.url); if (!seen.has(k)) { seen.add(k); firsts.push(f); } }
+    let i = firsts.length - 1;
+    while (i > 0 && firsts[i].at - firsts[i - 1].at <= 4000) i--;
+    return firsts[i];
+  }
+
   list() {
     const page = this.pageUrl;
+    const blobPlaying = this.blobAt && Date.now() - this.blobAt < 5000;
+    const anyHttpPlaying = [...this.finds.values()].some((f) => f.playingAt && Date.now() - f.playingAt < 5000);
+    const newest = blobPlaying && !anyHttpPlaying ? this.newestStream() : null;
+    if (newest && !(newest.duration > 0) && this.blobDur > 61) newest.duration = this.blobDur;
     const items = [...this.finds.values()].map((f) => {
       const ad = f.hardAd || f.adHits > f.contentHits;
       const short = f.duration > 0 && f.duration <= 61;
-      const playingNow = f.playingAt && Date.now() - f.playingAt < 5000;
+      const playingNow = (f.playingAt && Date.now() - f.playingAt < 5000) || f === newest;
       let s = score(f.url);
       if (playingNow && !short && !ad) s += 60;
       if (short) s -= 70;

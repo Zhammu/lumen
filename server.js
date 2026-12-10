@@ -111,6 +111,7 @@ function sys(room, text) {
 }
 
 function commitState(room, member, action, patch) {
+  if (action === 'load') room.state.audioPick = null;
   Object.assign(room.state, patch, { rev: room.state.rev + 1, by: member ? member.name : null, action });
   broadcast(room, { t: 'state', state: room.state });
   if (room.state.playing && (action === 'play' || action === 'load')) tellHome(room, member);
@@ -496,6 +497,15 @@ wss.on('connection', (ws) => {
         const id = String(m.videoId || '');
         if (!VIDEO_RE.test(id)) return;
         await startYouTube(room, me, { id, start: num(m.start, 0), music: m.music === true, picker: me.name });
+        break;
+      }
+      case 'lang': {
+        // a sound language for the room's web stream: everyone hears the same one
+        if (st.kind !== 'web') return;
+        const name = String(m.name || '').slice(0, 60), lang = String(m.lang || '').slice(0, 20);
+        if (!name && !lang) return;
+        if (st.audioPick && st.audioPick.name === name && st.audioPick.lang === lang) return;
+        commitState(room, me, 'lang', { audioPick: { name, lang } });
         break;
       }
       case 'queue': {
